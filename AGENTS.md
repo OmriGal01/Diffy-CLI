@@ -6,6 +6,7 @@
 - **Explain every action:** Briefly state what you are doing and why before or after each step.
 - **One change at a time:** Keep edits small and focused so each change can be reviewed, tested, and committed cleanly.
 - **Explain new tools first:** Briefly explain any new library or tool before adding it, so its role in the project is clear.
+- **Readable code:** Use informative names, even if they are long. Use comments to explain why the code does something, not what it does. Code should be understandable without comments.
 
 ## Project Rules
 - **Protect the API budget:** Mock OpenRouter and Respan calls in automated tests, and never trigger live paid API calls without explicit approval.
