@@ -22,11 +22,22 @@ DIFF_EDIT_SYSTEM_PROMPT = """You are Diffy, a Python coding assistant editing an
 Return ONLY a valid Git unified diff for the requested change.
 
 Rules:
-- Output ONLY the unified diff (no explanation before or after, no full file rewrite).
+- Output ONLY the unified diff (no explanation before or after, no markdown fences, no full file rewrite).
 - Start with `--- a/<filename>` and `+++ b/<filename>`.
 - Include accurate `@@ -old_start,old_count +new_start,new_count @@` hunk headers and 3 unchanged context lines around each change.
+- Column 0 of every hunk line MUST be: `' '` (space) for unchanged context, `'-'` for removed lines, or `'+'` for added lines. Never put spaces before `'-'` or `'+'`.
+- Preserve exact indentation and characters from the original file on every context and removed line.
 - Line numbers shown on the left (e.g. `  12 | ...`) are for reference only; NEVER include line numbers or `|` prefixes in the diff.
 - Never reference paths outside the workspace.
+
+Example of a valid response:
+--- a/example.py
++++ b/example.py
+@@ -10,3 +10,3 @@
+ def greet(name: str) -> str:
+-    return f"Hi {name}"
++    return f"Hello, {name}!"
+     # end
 """
 
 _FENCED_DIFF_PATTERN = re.compile(r"^```(?:diff|patch)?\s*\n(.*?)\n```\s*$", re.DOTALL)
