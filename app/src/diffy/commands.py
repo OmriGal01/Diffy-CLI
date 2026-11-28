@@ -166,6 +166,27 @@ def build_default_command_registry() -> CommandRegistry:
                 session.console.print(f"  - {file_path}")
         return True
 
+    @registry.register("context", "Show current conversation context size and token cap")
+    def _cmd_context(session: ChatSession, _argument: str) -> bool:
+        stats = session.context.stats()
+        session.console.print(
+            f"[bold]Context:[/bold] {stats.turn_count} turn(s), "
+            f"{stats.message_count} message(s), "
+            f"~{stats.estimated_tokens} / {stats.max_context_tokens} tokens"
+        )
+        return True
+
+    @registry.register("compact", "Compact conversation history using the active model")
+    def _cmd_compact(session: ChatSession, _argument: str) -> bool:
+        session.compact_context()
+        return True
+
+    @registry.register("clear", "Clear conversation history")
+    def _cmd_clear(session: ChatSession, _argument: str) -> bool:
+        session.context.clear()
+        session.console.print("[green]Conversation context cleared.[/green]")
+        return True
+
     @registry.register("exit", "Exit Diffy", aliases=("quit",))
     def _cmd_exit(session: ChatSession, _argument: str) -> bool:
         session.console.print("[dim]Goodbye.[/dim]")

@@ -18,7 +18,13 @@ from diffy.commands import (
     CommandRegistry,
     build_default_command_registry,
 )
-from diffy.config import ConfigError, load_settings
+from diffy.config import (
+    ConfigError,
+    DEFAULT_MAX_CONTEXT_TOKENS,
+    DEFAULT_MAX_TOOL_OUTPUT_CHARS,
+    load_settings,
+)
+from diffy.context import ContextManager
 from diffy.diff_edit import DiffEditResult, apply_diff_request
 from diffy.llm import ModelResponse, OpenRouterClient
 from diffy.patching import render_diff_preview
@@ -88,6 +94,7 @@ class ChatSession:
         console: Console | None = None,
         input_fn: Callable[[str], str] = input,
         registry: CommandRegistry | None = None,
+        context: ContextManager | None = None,
     ) -> None:
         self.workspace = workspace
         self.llm = llm
@@ -96,6 +103,31 @@ class ChatSession:
         self.console = console or Console()
         self._input_fn = input_fn
         self.registry = registry or build_default_command_registry()
+        self.context = context or ContextManager(
+            system_prompt="You are Diffy, a Python coding assistant.",
+            max_context_tokens=DEFAULT_MAX_CONTEXT_TOKENS,
+            max_tool_output_chars=DEFAULT_MAX_TOOL_OUTPUT_CHARS,
+        )
+
+    def compact_context(self) -> None:
+        """Manually compact conversation history using the currently selected model."""
+        if self.context.stats().message_count == 0:
+            self.console.print("[dim]Conversation context is empty; nothing to compact.[/dim]")
+            return
+        try:
+            with self.console.status(f"[cyan]Compacting context with {self.model}...[/cyan]"):
+                result = self.context.compact(llm=self.llm, model=self.model, keep_recent_turns=0)
+        except Exception as exc:
+            self.console.print(f"[red]Compaction failed:[/red] {exc}")
+            return
+
+        self.console.print(
+            f"[bold green]Compacted context:[/bold green] "
+            f"{result.messages_before} → {result.messages_after} messages, "
+            f"~{result.tokens_before} → ~{result.tokens_after} tokens"
+        )
+        if result.response is not None:
+            self.console.print(f"[dim]{_format_response_metrics(result.response)}[/dim]")
 
     def print_banner(self) -> None:
         """Display the Diffy header with workspace, model, and edit mode info."""
@@ -273,12 +305,18 @@ def cli(
 
     selected_model = model or settings.default_model
     llm_client = OpenRouterClient(settings=settings)
+    context_manager = ContextManager(
+        system_prompt="You are Diffy, a Python coding assistant.",
+        max_context_tokens=settings.max_context_tokens,
+        max_tool_output_chars=settings.max_tool_output_chars,
+    )
     session = ChatSession(
         workspace=target_workspace,
         llm=llm_client,
         model=selected_model,
         mode=mode,
         console=console,
+        context=context_manager,
     )
     session.run()
 

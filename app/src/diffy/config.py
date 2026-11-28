@@ -18,6 +18,8 @@ SUGGESTED_MODELS: tuple[str, ...] = (
 )
 
 DEFAULT_MODEL = SUGGESTED_MODELS[0]
+DEFAULT_MAX_CONTEXT_TOKENS = 12_000
+DEFAULT_MAX_TOOL_OUTPUT_CHARS = 12_000
 
 
 class ConfigError(RuntimeError):
@@ -28,12 +30,28 @@ class ConfigError(RuntimeError):
 class Settings:
     """Runtime settings for Diffy.
 
-    The API key is excluded from repr() so it cannot leak into logs or tracebacks.
+    API keys are excluded from repr() so they cannot leak into logs or tracebacks.
     """
 
     openrouter_api_key: str = field(repr=False)
     openrouter_base_url: str = OPENROUTER_BASE_URL
     default_model: str = DEFAULT_MODEL
+    max_context_tokens: int = DEFAULT_MAX_CONTEXT_TOKENS
+    max_tool_output_chars: int = DEFAULT_MAX_TOOL_OUTPUT_CHARS
+
+
+def _parse_positive_int(env_name: str, default: int) -> int:
+    """Read an optional positive integer environment variable."""
+    raw = os.getenv(env_name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{env_name} must be a positive integer, got: {raw!r}") from exc
+    if value <= 0:
+        raise ConfigError(f"{env_name} must be greater than 0, got: {value}")
+    return value
 
 
 def load_settings(env_file: Path | None = None) -> Settings:
@@ -56,9 +74,17 @@ def load_settings(env_file: Path | None = None) -> Settings:
 
     base_url = os.getenv("OPENROUTER_BASE_URL", OPENROUTER_BASE_URL).strip() or OPENROUTER_BASE_URL
     default_model = os.getenv("DIFFY_DEFAULT_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
+    max_context_tokens = _parse_positive_int(
+        "DIFFY_MAX_CONTEXT_TOKENS", DEFAULT_MAX_CONTEXT_TOKENS
+    )
+    max_tool_output_chars = _parse_positive_int(
+        "DIFFY_MAX_TOOL_OUTPUT_CHARS", DEFAULT_MAX_TOOL_OUTPUT_CHARS
+    )
 
     return Settings(
         openrouter_api_key=api_key,
         openrouter_base_url=base_url,
         default_model=default_model,
+        max_context_tokens=max_context_tokens,
+        max_tool_output_chars=max_tool_output_chars,
     )

@@ -131,3 +131,30 @@ def test_chat_session_auto_uses_diff_mode_for_existing_file(tmp_path: Path) -> N
     assert "Proposed Diff" in output
     assert "Patched hello.py" in output
     assert workspace.read_file("hello.py") == "print('hello world')\n"
+
+
+def test_chat_session_compact_context_and_clear_commands(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    fake_llm = FakeChatClient(["Summary of earlier chat."])
+    console = Console(record=True)
+
+    session = ChatSession(
+        workspace=workspace,
+        llm=fake_llm,
+        model="google/gemini-2.5-flash",
+        console=console,
+    )
+
+    session.context.add_user_message("Explain expenses.py " + ("detail " * 40))
+    session.context.add_assistant_message("It tracks expenses " + ("info " * 40))
+
+    assert session.handle_command("/context") is True
+    assert session.handle_command("/compact") is True
+    assert fake_llm.models_used == ["google/gemini-2.5-flash"]
+
+    assert session.handle_command("/clear") is True
+    assert session.context.stats().message_count == 0
+
+    output = console.export_text()
+    assert "Compacted context:" in output
+    assert "Conversation context cleared." in output
