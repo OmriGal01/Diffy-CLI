@@ -82,6 +82,10 @@ def normalize_unified_diff(diff_text: str) -> tuple[str, tuple[str, ...]]:
 
         if line.startswith("@@ "):
             has_hunk = True
+        elif has_hunk and line.startswith(" ") and line.strip() == "":
+            # LLMs frequently emit extra trailing spaces on blank context lines;
+            # normalize blank context lines to a single space without touching code indentation.
+            line = " "
 
         rebuilt_lines.append(line)
         index += 1

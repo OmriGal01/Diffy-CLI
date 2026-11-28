@@ -114,3 +114,25 @@ def test_tools_enforce_workspace_boundary_and_handle_bad_calls(tmp_path: Path) -
     bad_json_res = registry.execute("read_file", "{not valid json")
     assert bad_json_res.ok is False
     assert "Invalid JSON" in bad_json_res.output
+
+
+def test_apply_diff_failure_includes_surrounding_lines_from_disk(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    workspace.write_file("calc.py", "line1\nline2\nline3\nline4\n")
+    registry = build_default_tool_registry(workspace, auto_approve=True)
+    registry.execute("read_file", json.dumps({"path": "calc.py"}))
+
+    bad_diff = (
+        "--- a/calc.py\n"
+        "+++ b/calc.py\n"
+        "@@ -1,3 +1,3 @@\n"
+        " line1\n"
+        "-wrong_line\n"
+        "+fixed_line\n"
+        " line3\n"
+    )
+    res = registry.execute("apply_diff", json.dumps({"diff": bad_diff}))
+
+    assert res.ok is False
+    assert "Actual lines" in res.output
+    assert "   2 | line2" in res.output

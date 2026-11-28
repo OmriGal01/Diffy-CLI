@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from diffy.patching import (
+    PatchApplyError,
     PatchError,
     apply_unified_diff,
     check_unified_diff,
@@ -128,6 +130,34 @@ class ToolRegistry:
         return ToolExecutionResult(tool_name=name, ok=True, output=output)
 
 
+_PATCH_FAILED_LINE_PATTERN = re.compile(r"patch failed:\s+([^\s:]+):(\d+)")
+
+
+def _format_failure_context(workspace: Workspace, error_message: str, radius: int = 5) -> str:
+    """Append actual surrounding lines from disk when git apply reports a failing line."""
+    match = _PATCH_FAILED_LINE_PATTERN.search(error_message)
+    if not match:
+        return error_message
+
+    rel_path, raw_line_no = match.group(1), match.group(2)
+    try:
+        content = workspace.read_file(rel_path)
+    except (WorkspaceBoundaryError, FileNotFoundError):
+        return error_message
+
+    lines = content.replace("\r\n", "\n").splitlines()
+    target_line = max(1, min(int(raw_line_no), len(lines)))
+    start = max(1, target_line - radius)
+    end = min(len(lines), target_line + radius)
+    snippet = "\n".join(
+        f"{idx:>4} | {lines[idx - 1]}" for idx in range(start, end + 1)
+    )
+    return (
+        f"{error_message}\n\n"
+        f"Actual lines {start}-{end} of {rel_path}:\n{snippet}"
+    )
+
+
 def _format_numbered_file(content: str) -> str:
     """Format file content with 1-based reference line numbers for accurate diff creation."""
     lines = content.replace("\r\n", "\n").splitlines()
@@ -225,11 +255,14 @@ def build_default_tool_registry(
                 expected_hashes[rel_target] = read_file_hashes[rel_target]
 
         # Dry-run all safety checks (workspace jail, stale-file hash, git apply --check) first.
-        check_unified_diff(
-            workspace=workspace,
-            diff_text=normalized_diff,
-            expected_hashes=expected_hashes,
-        )
+        try:
+            check_unified_diff(
+                workspace=workspace,
+                diff_text=normalized_diff,
+                expected_hashes=expected_hashes,
+            )
+        except PatchApplyError as exc:
+            raise PatchApplyError(_format_failure_context(workspace, str(exc))) from exc
 
         if not _is_auto_approve() and preview_and_confirm is not None:
             approved = preview_and_confirm(normalized_diff)

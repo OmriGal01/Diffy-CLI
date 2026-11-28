@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from diffy.cli import ChatSession
 
 COMMAND_PREFIX = "/"
-VALID_MODES: tuple[str, ...] = ("auto", "diff", "whole-file")
+VALID_MODES: tuple[str, ...] = ("agent", "auto", "diff", "whole-file")
 
 CommandHandler = Callable[["ChatSession", str], bool]
 
@@ -135,8 +135,8 @@ def build_default_command_registry() -> CommandRegistry:
 
     @registry.register(
         "mode",
-        "Show or switch edit mode (auto, diff, whole-file)",
-        usage=f"{COMMAND_PREFIX}mode [auto|diff|whole-file]",
+        "Show or switch edit mode (agent, auto, diff, whole-file)",
+        usage=f"{COMMAND_PREFIX}mode [agent|auto|diff|whole-file]",
     )
     def _cmd_mode(session: ChatSession, argument: str) -> bool:
         if not argument:
@@ -153,6 +153,50 @@ def build_default_command_registry() -> CommandRegistry:
 
         session.mode = normalized
         session.console.print(f"[green]Switched mode to:[/green] {session.mode}")
+        return True
+
+    @registry.register(
+        "auto-approve",
+        "Toggle automatic patch application (on/off)",
+        usage=f"{COMMAND_PREFIX}auto-approve [on|off]",
+    )
+    def _cmd_auto_approve(session: ChatSession, argument: str) -> bool:
+        if not argument:
+            state = "on" if session.auto_approve else "off"
+            session.console.print(f"[bold]Auto-approve edits:[/bold] {state}")
+            return True
+
+        normalized = argument.lower()
+        if normalized in {"on", "true", "yes"}:
+            session.auto_approve = True
+        elif normalized in {"off", "false", "no"}:
+            session.auto_approve = False
+        else:
+            session.console.print("[red]Usage: /auto-approve [on|off][/red]")
+            return True
+
+        state = "on" if session.auto_approve else "off"
+        session.console.print(f"[green]Auto-approve edits set to:[/green] {state}")
+        return True
+
+    @registry.register(
+        "limit",
+        "Show or change the maximum model calls per turn",
+        usage=f"{COMMAND_PREFIX}limit [n]",
+    )
+    def _cmd_limit(session: ChatSession, argument: str) -> bool:
+        if not argument:
+            session.console.print(f"[bold]Model-call limit:[/bold] {session.max_model_calls}")
+            return True
+
+        if not argument.isdigit() or int(argument) < 1:
+            session.console.print("[red]Model-call limit must be a positive integer.[/red]")
+            return True
+
+        session.max_model_calls = int(argument)
+        session.console.print(
+            f"[green]Model-call limit set to:[/green] {session.max_model_calls}"
+        )
         return True
 
     @registry.register("files", "List files in the workspace")

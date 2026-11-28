@@ -31,10 +31,18 @@ class TracingManager:
             self._client = respan_factory(api_key=respan_api_key, app_name=app_name)
         else:
             from respan import Respan
+            from respan_instrumentation_openai import OpenAIInstrumentor
 
-            # Initializes OpenTelemetry auto-instrumentation for the OpenAI SDK
-            # without altering OpenRouter as the direct LLM endpoint.
-            self._client = Respan(api_key=respan_api_key, app_name=app_name)
+            # Only instrument the OpenAI SDK (eliminates warnings for uninstalled SDKs),
+            # silence verbose INFO logs, and export each span immediately so Ctrl+C never
+            # drops completed spans.
+            self._client = Respan(
+                api_key=respan_api_key,
+                app_name=app_name,
+                instrumentations=[OpenAIInstrumentor()],
+                is_batching_enabled=False,
+                log_level="WARNING",
+            )
 
     @property
     def enabled(self) -> bool:

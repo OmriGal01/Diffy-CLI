@@ -11,10 +11,12 @@ from dotenv import load_dotenv
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
 SUGGESTED_MODELS: tuple[str, ...] = (
-    "openai/gpt-4o-mini",
-    "anthropic/claude-3.5-haiku",
-    "google/gemini-2.5-flash",
-    "deepseek/deepseek-chat",
+    "z-ai/glm-5.3-flash",
+    "deepseek/deepseek-v4.1-flash-1017",
+    "openai/gpt-5-mini",
+    "google/gemini-3.5-flash-lite",
+    "google/gemini-3.8-flash",
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
 )
 
 DEFAULT_MODEL = SUGGESTED_MODELS[0]

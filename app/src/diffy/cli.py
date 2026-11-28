@@ -11,9 +11,15 @@ from rich.markup import escape
 from rich.panel import Panel
 
 from diffy import __version__
+from diffy.agent import (
+    AGENT_SYSTEM_PROMPT,
+    DEFAULT_MAX_MODEL_CALLS,
+    AgentRunResult,
+    ToolChatClient,
+    run_agent_turn,
+)
 from diffy.benchmark import build_benchmark_table, run_whole_file_vs_diff_benchmark
 from diffy.commands import (
-    COMMAND_PREFIX,
     VALID_MODES,
     CommandRegistry,
     build_default_command_registry,
@@ -24,12 +30,13 @@ from diffy.config import (
     DEFAULT_MAX_TOOL_OUTPUT_CHARS,
     load_settings,
 )
-from diffy.context import ContextManager
+from diffy.context import CompactionResult, ContextManager
 from diffy.diff_edit import DiffEditResult, apply_diff_request
-from diffy.llm import ModelResponse, OpenRouterClient
+from diffy.llm import ModelResponse, OpenRouterClient, ToolCall
 from diffy.patching import render_diff_preview
+from diffy.tools import ToolExecutionResult, ToolRegistry, build_default_tool_registry
+from diffy.tracing import TracingManager
 from diffy.whole_file import (
-    ChatClient,
     WholeFileParseError,
     apply_whole_file_request,
 )
@@ -82,32 +89,87 @@ def _format_diff_metrics(result: DiffEditResult) -> str:
     )
 
 
+def _format_agent_metrics(result: AgentRunResult) -> str:
+    base = _format_metrics(
+        model=result.model,
+        output_tokens=result.total_output_tokens,
+        elapsed_seconds=result.total_elapsed_seconds,
+        cost_usd=result.total_cost_usd,
+    )
+    return (
+        f"calls={result.calls_made}/{result.max_model_calls} | "
+        f"stop_reason={result.stop_reason} | "
+        f"tools={result.tool_calls_executed} | "
+        f"{base}"
+    )
+
+
 class ChatSession:
     """Interactive REPL session for chatting with Diffy inside a workspace."""
 
     def __init__(
         self,
         workspace: Workspace,
-        llm: ChatClient,
+        llm: ToolChatClient,
         model: str,
-        mode: str = "auto",
+        mode: str = "agent",
+        max_model_calls: int = DEFAULT_MAX_MODEL_CALLS,
+        auto_approve: bool = False,
         console: Console | None = None,
         input_fn: Callable[[str], str] = input,
         registry: CommandRegistry | None = None,
         context: ContextManager | None = None,
+        tools: ToolRegistry | None = None,
+        tracer: TracingManager | None = None,
     ) -> None:
         self.workspace = workspace
         self.llm = llm
         self.model = model
-        self.mode = mode if mode in VALID_MODES else "auto"
+        self.mode = mode if mode in VALID_MODES else "agent"
+        self.max_model_calls = max_model_calls
+        self.auto_approve = auto_approve
         self.console = console or Console()
         self._input_fn = input_fn
         self.registry = registry or build_default_command_registry()
+        self.tracer = tracer or TracingManager(respan_api_key=None)
         self.context = context or ContextManager(
-            system_prompt="You are Diffy, a Python coding assistant.",
+            system_prompt=AGENT_SYSTEM_PROMPT,
             max_context_tokens=DEFAULT_MAX_CONTEXT_TOKENS,
             max_tool_output_chars=DEFAULT_MAX_TOOL_OUTPUT_CHARS,
         )
+        self.tools = tools or build_default_tool_registry(
+            workspace=self.workspace,
+            preview_and_confirm=self._preview_and_confirm_diff,
+            auto_approve=lambda: self.auto_approve,
+        )
+
+    def print_banner(self) -> None:
+        """Display the Diffy header with workspace, model, mode, and tracing info."""
+        auto_state = "on" if self.auto_approve else "off"
+        respan_state = "enabled" if self.tracer.enabled else "disabled"
+        banner_body = (
+            f"[bold cyan]Diffy[/bold cyan] v{__version__}\n"
+            f"[dim]Workspace:[/dim]    {self.workspace.root}\n"
+            f"[dim]Model:[/dim]        {self.model}\n"
+            f"[dim]Mode:[/dim]         {self.mode} "
+            f"(limit={self.max_model_calls}, auto-approve={auto_state})\n"
+            f"[dim]Respan trace:[/dim] {respan_state}\n"
+            f"[dim]Commands:[/dim]     {self.registry.summary_list()}"
+        )
+        self.console.print(Panel.fit(banner_body, border_style="cyan"))
+
+    def print_help(self) -> None:
+        """Print available slash commands directly from the command registry."""
+        self.console.print("[bold]Available commands:[/bold]")
+        max_width = max((len(cmd.usage) for cmd in self.registry.commands), default=10)
+        for cmd in self.registry.commands:
+            # Escape usage strings so brackets like [id|number] aren't parsed as Rich markup.
+            padded_usage = escape(f"{cmd.usage:<{max_width}}")
+            self.console.print(f"  [cyan]{padded_usage}[/cyan]  {cmd.description}")
+
+    def handle_command(self, raw_line: str) -> bool:
+        """Dispatch a slash command through the registry."""
+        return self.registry.dispatch(self, raw_line)
 
     def compact_context(self) -> None:
         """Manually compact conversation history using the currently selected model."""
@@ -129,30 +191,6 @@ class ChatSession:
         if result.response is not None:
             self.console.print(f"[dim]{_format_response_metrics(result.response)}[/dim]")
 
-    def print_banner(self) -> None:
-        """Display the Diffy header with workspace, model, and edit mode info."""
-        banner_body = (
-            f"[bold cyan]Diffy[/bold cyan] v{__version__}\n"
-            f"[dim]Workspace:[/dim] {self.workspace.root}\n"
-            f"[dim]Model:[/dim]     {self.model}\n"
-            f"[dim]Mode:[/dim]      {self.mode}\n"
-            f"[dim]Commands:[/dim]  {self.registry.summary_list()}"
-        )
-        self.console.print(Panel.fit(banner_body, border_style="cyan"))
-
-    def print_help(self) -> None:
-        """Print available slash commands directly from the command registry."""
-        self.console.print("[bold]Available commands:[/bold]")
-        max_width = max((len(cmd.usage) for cmd in self.registry.commands), default=10)
-        for cmd in self.registry.commands:
-            # Escape usage strings so brackets like [id|number] aren't parsed as Rich markup.
-            padded_usage = escape(f"{cmd.usage:<{max_width}}")
-            self.console.print(f"  [cyan]{padded_usage}[/cyan]  {cmd.description}")
-
-    def handle_command(self, raw_line: str) -> bool:
-        """Dispatch a slash command through the registry."""
-        return self.registry.dispatch(self, raw_line)
-
     def _should_use_diff_mode(self) -> bool:
         """Use diff mode when explicitly selected, or in auto mode if a file already exists."""
         if self.mode == "diff":
@@ -169,12 +207,52 @@ class ChatSession:
         answer = self._input_fn("Apply this diff? [y/N]: ").strip().lower()
         return answer in {"y", "yes"}
 
+    def _report_tool_call(self, call: ToolCall, result: ToolExecutionResult) -> None:
+        """Print a concise status line whenever the agent invokes a workspace tool."""
+        status = "[green]ok[/green]" if result.ok else "[red]error[/red]"
+        first_line = result.output.splitlines()[0] if result.output else ""
+        preview = first_line if len(first_line) <= 90 else first_line[:87] + "..."
+        self.console.print(f"  [cyan]tool[/cyan] {call.name} → {status}: [dim]{escape(preview)}[/dim]")
+
+    def _report_auto_compaction(self, result: CompactionResult) -> None:
+        """Notify the user when auto-compaction shrinks context before a model call."""
+        self.console.print(
+            f"[yellow]Auto-compacted context:[/yellow] "
+            f"~{result.tokens_before} → ~{result.tokens_after} tokens"
+        )
+
     def handle_prompt(self, user_request: str) -> None:
-        """Send a coding request using either diff mode or whole-file mode."""
-        if self._should_use_diff_mode():
+        """Send a coding request using agent, diff, or whole-file mode."""
+        if self.mode == "agent":
+            self._handle_agent_prompt(user_request)
+        elif self._should_use_diff_mode():
             self._handle_diff_prompt(user_request)
         else:
             self._handle_whole_file_prompt(user_request)
+
+    def _handle_agent_prompt(self, user_request: str) -> None:
+        """Run the native tool-calling loop and print reply, call count, limit, and stop reason."""
+        try:
+            result = run_agent_turn(
+                user_request=user_request,
+                llm=self.llm,
+                tools=self.tools,
+                context=self.context,
+                model=self.model,
+                max_model_calls=self.max_model_calls,
+                tracer=self.tracer,
+                on_tool_call=self._report_tool_call,
+                on_compact=self._report_auto_compaction,
+            )
+        except Exception as exc:
+            self.console.print(f"[red]Agent run failed:[/red] {exc}")
+            return
+
+        if result.stop_reason == "completed":
+            self.console.print(f"[bold green]Diffy:[/bold green] {result.final_reply}")
+        else:
+            self.console.print(f"[yellow]{result.final_reply}[/yellow]")
+        self.console.print(f"[dim]{_format_agent_metrics(result)}[/dim]")
 
     def _handle_whole_file_prompt(self, user_request: str) -> None:
         """Create or overwrite a single file using whole-file mode."""
@@ -268,9 +346,20 @@ def cli(
         help="OpenRouter model ID to use (defaults to DIFFY_DEFAULT_MODEL).",
     ),
     mode: str = typer.Option(
-        "auto",
+        "agent",
         "--mode",
-        help="Edit mode: auto (whole-file for new, diff for edits), diff, or whole-file.",
+        help="Edit mode: agent (tool-calling loop), auto, diff, or whole-file.",
+    ),
+    max_calls: int = typer.Option(
+        DEFAULT_MAX_MODEL_CALLS,
+        "--max-calls",
+        min=1,
+        help="Maximum number of model calls allowed per agent turn.",
+    ),
+    auto_approve: bool = typer.Option(
+        False,
+        "--auto-approve",
+        help="Apply validated diffs automatically without prompting [y/N].",
     ),
     version: bool = typer.Option(
         False,
@@ -303,10 +392,12 @@ def cli(
         console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
+    # Initialize Respan before creating the OpenAI client so auto-instrumentation attaches cleanly.
+    tracer = TracingManager(respan_api_key=settings.respan_api_key)
     selected_model = model or settings.default_model
     llm_client = OpenRouterClient(settings=settings)
     context_manager = ContextManager(
-        system_prompt="You are Diffy, a Python coding assistant.",
+        system_prompt=AGENT_SYSTEM_PROMPT,
         max_context_tokens=settings.max_context_tokens,
         max_tool_output_chars=settings.max_tool_output_chars,
     )
@@ -315,10 +406,16 @@ def cli(
         llm=llm_client,
         model=selected_model,
         mode=mode,
+        max_model_calls=max_calls,
+        auto_approve=auto_approve,
         console=console,
         context=context_manager,
+        tracer=tracer,
     )
-    session.run()
+    try:
+        session.run()
+    finally:
+        tracer.shutdown()
 
 
 @app.command()
@@ -373,7 +470,9 @@ def compare(
     selected_model = model or settings.default_model
     llm_client = OpenRouterClient(settings=settings)
 
-    with console.status(f"[cyan]Running whole-file vs. diff benchmark with {selected_model}...[/cyan]"):
+    with console.status(
+        f"[cyan]Running whole-file vs. diff benchmark with {selected_model}...[/cyan]"
+    ):
         rows = run_whole_file_vs_diff_benchmark(
             source_workspace=source_workspace,
             llm=llm_client,

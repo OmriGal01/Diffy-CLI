@@ -23,6 +23,7 @@ class FakeChatClient:
         self,
         messages: list[dict[str, Any]],
         model: str | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> ModelResponse:
         self.models_used.append(model)
         return ModelResponse(
@@ -63,6 +64,7 @@ def test_chat_session_slash_commands_and_prompt_flow(tmp_path: Path) -> None:
         workspace=workspace,
         llm=fake_llm,
         model=SUGGESTED_MODELS[0],
+        mode="auto",
         console=console,
         input_fn=lambda _prompt: next(user_inputs),
     )
@@ -154,6 +156,10 @@ def test_chat_session_compact_context_and_clear_commands(tmp_path: Path) -> None
 
     assert session.handle_command("/clear") is True
     assert session.context.stats().message_count == 0
+    assert session.handle_command("/auto-approve on") is True
+    assert session.auto_approve is True
+    assert session.handle_command("/limit 3") is True
+    assert session.max_model_calls == 3
 
     output = console.export_text()
     assert "Compacted context:" in output

@@ -142,6 +142,28 @@ def test_apply_diff_with_miscounted_hunk_header_succeeds_via_recount(tmp_path: P
     assert workspace.read_file("calc.py") == "def add(a, b):\n    # sum two numbers\n    return a + b\n"
 
 
+def test_apply_diff_ignores_trailing_spaces_on_blank_context_lines(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    workspace.write_file("app.py", "def a():\n    return 1\n\n\nif __name__ == '__main__':\n    a()\n")
+
+    # Blank context lines contain trailing spaces (a common LLM quirk).
+    diff_with_trailing_spaces = (
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ -1,6 +1,7 @@\n"
+        " def a():\n"
+        "-    return 1\n"
+        "+    return 2\n"
+        "     \n"
+        " \n"
+        " if __name__ == '__main__':\n"
+        "     a()\n"
+    )
+
+    apply_unified_diff(workspace=workspace, diff_text=diff_with_trailing_spaces)
+    assert "return 2" in workspace.read_file("app.py")
+
+
 def test_malformed_diff_raises_patch_error(tmp_path: Path) -> None:
     workspace = Workspace(tmp_path)
     with pytest.raises(PatchError):
