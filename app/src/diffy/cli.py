@@ -7,10 +7,17 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 
 from diffy import __version__
-from diffy.config import ConfigError, SUGGESTED_MODELS, load_settings
+from diffy.commands import (
+    COMMAND_PREFIX,
+    VALID_MODES,
+    CommandRegistry,
+    build_default_command_registry,
+)
+from diffy.config import ConfigError, load_settings
 from diffy.diff_edit import DiffEditResult, apply_diff_request
 from diffy.llm import ModelResponse, OpenRouterClient
 from diffy.patching import render_diff_preview
@@ -20,9 +27,6 @@ from diffy.whole_file import (
     apply_whole_file_request,
 )
 from diffy.workspace import Workspace, WorkspaceBoundaryError
-
-COMMAND_PREFIX = "/"
-VALID_MODES: tuple[str, ...] = ("auto", "diff", "whole-file")
 
 app = typer.Typer(
     name="diffy",
@@ -82,6 +86,7 @@ class ChatSession:
         mode: str = "auto",
         console: Console | None = None,
         input_fn: Callable[[str], str] = input,
+        registry: CommandRegistry | None = None,
     ) -> None:
         self.workspace = workspace
         self.llm = llm
@@ -89,6 +94,7 @@ class ChatSession:
         self.mode = mode if mode in VALID_MODES else "auto"
         self.console = console or Console()
         self._input_fn = input_fn
+        self.registry = registry or build_default_command_registry()
 
     def print_banner(self) -> None:
         """Display the Diffy header with workspace, model, and edit mode info."""
@@ -97,106 +103,22 @@ class ChatSession:
             f"[dim]Workspace:[/dim] {self.workspace.root}\n"
             f"[dim]Model:[/dim]     {self.model}\n"
             f"[dim]Mode:[/dim]      {self.mode}\n"
-            f"[dim]Commands:[/dim]  {COMMAND_PREFIX}help, {COMMAND_PREFIX}model, "
-            f"{COMMAND_PREFIX}mode, {COMMAND_PREFIX}files, {COMMAND_PREFIX}exit"
+            f"[dim]Commands:[/dim]  {self.registry.summary_list()}"
         )
         self.console.print(Panel.fit(banner_body, border_style="cyan"))
 
     def print_help(self) -> None:
-        """Print available slash commands."""
-        self.console.print(
-            "[bold]Available commands:[/bold]\n"
-            f"  [cyan]{COMMAND_PREFIX}model[/cyan]              Show current model and suggested models\n"
-            f"  [cyan]{COMMAND_PREFIX}model <id|number>[/cyan]  Switch to a model ID or suggested number\n"
-            f"  [cyan]{COMMAND_PREFIX}mode [auto|diff|whole-file][/cyan]  Show or switch edit mode\n"
-            f"  [cyan]{COMMAND_PREFIX}files[/cyan]              List files in the workspace\n"
-            f"  [cyan]{COMMAND_PREFIX}help[/cyan]               Show this help message\n"
-            f"  [cyan]{COMMAND_PREFIX}exit[/cyan]               Exit Diffy"
-        )
+        """Print available slash commands directly from the command registry."""
+        self.console.print("[bold]Available commands:[/bold]")
+        max_width = max((len(cmd.usage) for cmd in self.registry.commands), default=10)
+        for cmd in self.registry.commands:
+            # Escape usage strings so brackets like [id|number] aren't parsed as Rich markup.
+            padded_usage = escape(f"{cmd.usage:<{max_width}}")
+            self.console.print(f"  [cyan]{padded_usage}[/cyan]  {cmd.description}")
 
     def handle_command(self, raw_line: str) -> bool:
-        """Execute a slash command. Returns False when the session should exit."""
-        parts = raw_line[len(COMMAND_PREFIX) :].strip().split(maxsplit=1)
-        command = parts[0].lower() if parts else ""
-        argument = parts[1].strip() if len(parts) > 1 else ""
-
-        if command in {"exit", "quit"}:
-            self.console.print("[dim]Goodbye.[/dim]")
-            return False
-
-        if command == "help":
-            self.print_help()
-            return True
-
-        if command == "files":
-            files = self.workspace.list_files()
-            if not files:
-                self.console.print("[dim]Workspace is empty.[/dim]")
-            else:
-                self.console.print("[bold]Workspace files:[/bold]")
-                for file_path in files:
-                    self.console.print(f"  - {file_path}")
-            return True
-
-        if command == "model":
-            self._handle_model_command(argument)
-            return True
-
-        if command == "mode":
-            self._handle_mode_command(argument)
-            return True
-
-        self.console.print(
-            f"[yellow]Unknown command: {COMMAND_PREFIX}{command}. "
-            f"Type {COMMAND_PREFIX}help for available commands.[/yellow]"
-        )
-        return True
-
-    def _handle_model_command(self, argument: str) -> None:
-        """Display or switch the active OpenRouter model."""
-        if not argument:
-            self.console.print(f"[bold]Current model:[/bold] {self.model}")
-            self.console.print("[bold]Suggested models:[/bold]")
-            for index, model_id in enumerate(SUGGESTED_MODELS, start=1):
-                marker = " [green](active)[/green]" if model_id == self.model else ""
-                self.console.print(f"  {index}. {model_id}{marker}")
-            self.console.print(
-                f"[dim]Switch with {COMMAND_PREFIX}model <number> or "
-                f"{COMMAND_PREFIX}model <openrouter-model-id>.[/dim]"
-            )
-            return
-
-        if argument.isdigit():
-            choice_index = int(argument) - 1
-            if 0 <= choice_index < len(SUGGESTED_MODELS):
-                self.model = SUGGESTED_MODELS[choice_index]
-                self.console.print(f"[green]Switched model to:[/green] {self.model}")
-                return
-            self.console.print(
-                f"[red]Invalid model number. Choose 1-{len(SUGGESTED_MODELS)} "
-                f"or pass a full model ID.[/red]"
-            )
-            return
-
-        self.model = argument
-        self.console.print(f"[green]Switched model to:[/green] {self.model}")
-
-    def _handle_mode_command(self, argument: str) -> None:
-        """Display or switch between auto, diff, and whole-file edit modes."""
-        if not argument:
-            self.console.print(f"[bold]Current mode:[/bold] {self.mode}")
-            self.console.print(f"[dim]Available modes: {', '.join(VALID_MODES)}[/dim]")
-            return
-
-        normalized = argument.lower()
-        if normalized not in VALID_MODES:
-            self.console.print(
-                f"[red]Invalid mode '{argument}'. Choose from: {', '.join(VALID_MODES)}.[/red]"
-            )
-            return
-
-        self.mode = normalized
-        self.console.print(f"[green]Switched mode to:[/green] {self.mode}")
+        """Dispatch a slash command through the registry."""
+        return self.registry.dispatch(self, raw_line)
 
     def _should_use_diff_mode(self) -> bool:
         """Use diff mode when explicitly selected, or in auto mode if a file already exists."""
@@ -208,7 +130,9 @@ class ChatSession:
 
     def _preview_and_confirm_diff(self, diff_text: str) -> bool:
         """Show a syntax-highlighted diff preview and ask the user whether to apply it."""
-        self.console.print(Panel(render_diff_preview(diff_text), title="Proposed Diff", border_style="yellow"))
+        self.console.print(
+            Panel(render_diff_preview(diff_text), title="Proposed Diff", border_style="yellow")
+        )
         answer = self._input_fn("Apply this diff? [y/N]: ").strip().lower()
         return answer in {"y", "yes"}
 
@@ -287,7 +211,7 @@ class ChatSession:
             if not stripped:
                 continue
 
-            if stripped.startswith(COMMAND_PREFIX):
+            if stripped.startswith(self.registry.prefix):
                 should_continue = self.handle_command(stripped)
                 if not should_continue:
                     return
@@ -329,7 +253,9 @@ def cli(
         raise typer.Exit()
 
     if mode not in VALID_MODES:
-        console.print(f"[red]Error:[/red] Invalid mode '{mode}'. Choose from: {', '.join(VALID_MODES)}.")
+        console.print(
+            f"[red]Error:[/red] Invalid mode '{mode}'. Choose from: {', '.join(VALID_MODES)}."
+        )
         raise typer.Exit(code=1)
 
     try:

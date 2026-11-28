@@ -93,7 +93,11 @@ def test_chat_session_switches_to_custom_model_id(tmp_path: Path) -> None:
     assert session.model == "meta-llama/llama-3.3-70b-instruct"
     assert session.handle_command("/mode diff") is True
     assert session.mode == "diff"
-    assert session.handle_command("/exit") is False
+    assert session.handle_command("/help") is True
+    help_output = console.export_text()
+    for cmd in session.registry.commands:
+        assert cmd.usage in help_output
+    assert session.handle_command("/quit") is False
 
 
 def test_chat_session_auto_uses_diff_mode_for_existing_file(tmp_path: Path) -> None:

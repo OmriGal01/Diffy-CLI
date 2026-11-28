@@ -45,7 +45,7 @@ class ExpenseTracker:
 def main() -> None:
     if len(sys.argv) < 2:
         print("Usage: python expenses.py <json_file> <command> [args]")
-        print("Commands:\n  add <amount> <category> <description>\n  total\n  by-category")
+        print("Commands:\n  add <amount> <category> <description>\n  total\n  by-category\n  count")
         sys.exit(1)
 
     json_file = sys.argv[1]
@@ -71,6 +71,9 @@ def main() -> None:
             by_category = tracker.calculate_by_category()
             for category, total in by_category.items():
                 print(f"{category}: {total:.2f}")
+        elif command == 'count':
+            count = len(tracker.expenses)
+            print(f"Count: {count}")
         else:
             print("Invalid command or arguments")
             sys.exit(1)
