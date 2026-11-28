@@ -91,4 +91,39 @@ def test_chat_session_switches_to_custom_model_id(tmp_path: Path) -> None:
 
     assert session.handle_command("/model meta-llama/llama-3.3-70b-instruct") is True
     assert session.model == "meta-llama/llama-3.3-70b-instruct"
+    assert session.handle_command("/mode diff") is True
+    assert session.mode == "diff"
     assert session.handle_command("/exit") is False
+
+
+def test_chat_session_auto_uses_diff_mode_for_existing_file(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    workspace.write_file("hello.py", "print('hi')\n")
+
+    diff_reply = (
+        "--- a/hello.py\n"
+        "+++ b/hello.py\n"
+        "@@ -1 +1 @@\n"
+        "-print('hi')\n"
+        "+print('hello world')\n"
+    )
+    fake_llm = FakeChatClient([diff_reply])
+    console = Console(record=True)
+
+    # First input is the prompt; second input confirms the diff preview; third exits.
+    user_inputs = iter(["Change greeting to hello world", "y", "/exit"])
+
+    session = ChatSession(
+        workspace=workspace,
+        llm=fake_llm,
+        model=SUGGESTED_MODELS[0],
+        mode="auto",
+        console=console,
+        input_fn=lambda _prompt: next(user_inputs),
+    )
+    session.run()
+
+    output = console.export_text()
+    assert "Proposed Diff" in output
+    assert "Patched hello.py" in output
+    assert workspace.read_file("hello.py") == "print('hello world')\n"
