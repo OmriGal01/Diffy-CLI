@@ -12,6 +12,15 @@ from diffy.config import Settings
 
 
 @dataclass(frozen=True)
+class ToolCall:
+    """Single native tool call requested by the model."""
+
+    id: str
+    name: str
+    arguments_json: str
+
+
+@dataclass(frozen=True)
 class ModelResponse:
     """Normalized result from a single OpenRouter chat completion call."""
 
@@ -22,6 +31,8 @@ class ModelResponse:
     total_tokens: int | None
     cost_usd: float | None
     elapsed_seconds: float
+    tool_calls: tuple[ToolCall, ...] = ()
+    finish_reason: str | None = None
 
 
 def _extract_cost_usd(usage: Any) -> float | None:
@@ -35,6 +46,24 @@ def _extract_cost_usd(usage: Any) -> float | None:
     if isinstance(model_extra, dict) and model_extra.get("cost") is not None:
         return float(model_extra["cost"])
     return None
+
+
+def _extract_tool_calls(message: Any) -> tuple[ToolCall, ...]:
+    """Normalize OpenAI SDK tool_calls into immutable ToolCall dataclasses."""
+    raw_calls = getattr(message, "tool_calls", None) or []
+    normalized: list[ToolCall] = []
+    for call in raw_calls:
+        function = getattr(call, "function", None)
+        if function is None:
+            continue
+        normalized.append(
+            ToolCall(
+                id=str(getattr(call, "id", "")),
+                name=str(getattr(function, "name", "")),
+                arguments_json=str(getattr(function, "arguments", "") or "{}"),
+            )
+        )
+    return tuple(normalized)
 
 
 class OpenRouterClient:
@@ -52,20 +81,27 @@ class OpenRouterClient:
         self,
         messages: list[dict[str, Any]],
         model: str | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> ModelResponse:
-        """Send chat messages to OpenRouter and return the reply with timing and usage."""
+        """Send chat messages (and optional tool schemas) to OpenRouter."""
         selected_model = model or self._default_model
+        request_kwargs: dict[str, Any] = {
+            "model": selected_model,
+            "messages": messages,
+            # OpenRouter includes token cost in usage when this flag is set.
+            "extra_body": {"usage": {"include": True}},
+        }
+        if tools:
+            request_kwargs["tools"] = tools
+            request_kwargs["tool_choice"] = "auto"
 
         start_time = time.perf_counter()
-        response = self._client.chat.completions.create(
-            model=selected_model,
-            messages=messages,
-            # OpenRouter includes token cost in usage when this flag is set.
-            extra_body={"usage": {"include": True}},
-        )
+        response = self._client.chat.completions.create(**request_kwargs)
         elapsed_seconds = time.perf_counter() - start_time
 
-        content = response.choices[0].message.content or ""
+        choice = response.choices[0]
+        message = choice.message
+        content = getattr(message, "content", None) or ""
         usage = getattr(response, "usage", None)
 
         return ModelResponse(
@@ -76,4 +112,6 @@ class OpenRouterClient:
             total_tokens=getattr(usage, "total_tokens", None) if usage else None,
             cost_usd=_extract_cost_usd(usage),
             elapsed_seconds=elapsed_seconds,
+            tool_calls=_extract_tool_calls(message),
+            finish_reason=getattr(choice, "finish_reason", None),
         )

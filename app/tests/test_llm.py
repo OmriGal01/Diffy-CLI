@@ -74,3 +74,41 @@ def test_chat_handles_missing_usage_gracefully() -> None:
     assert result.completion_tokens is None
     assert result.total_tokens is None
     assert result.cost_usd is None
+    assert result.tool_calls == ()
+
+
+def test_chat_passes_tools_and_extracts_tool_calls() -> None:
+    fake_tool_call = SimpleNamespace(
+        id="call_abc123",
+        function=SimpleNamespace(name="read_file", arguments='{"path": "expenses.py"}'),
+    )
+    fake_response = SimpleNamespace(
+        model="openai/gpt-4o-mini",
+        choices=[
+            SimpleNamespace(
+                finish_reason="tool_calls",
+                message=SimpleNamespace(content=None, tool_calls=[fake_tool_call]),
+            )
+        ],
+        usage=SimpleNamespace(prompt_tokens=20, completion_tokens=10, total_tokens=30, cost=0.0001),
+    )
+    fake_client, completions = _build_fake_client(fake_response)
+    settings = Settings(openrouter_api_key="sk-or-test")
+    llm = OpenRouterClient(settings=settings, client=fake_client)
+
+    schemas = [{"type": "function", "function": {"name": "read_file", "parameters": {}}}]
+    result = llm.chat(
+        messages=[{"role": "user", "content": "Read expenses.py"}],
+        model="openai/gpt-4o-mini",
+        tools=schemas,
+    )
+
+    assert result.content == ""
+    assert result.finish_reason == "tool_calls"
+    assert len(result.tool_calls) == 1
+    assert result.tool_calls[0].id == "call_abc123"
+    assert result.tool_calls[0].name == "read_file"
+    assert result.tool_calls[0].arguments_json == '{"path": "expenses.py"}'
+    assert completions.last_kwargs is not None
+    assert completions.last_kwargs["tools"] == schemas
+    assert completions.last_kwargs["tool_choice"] == "auto"
