@@ -44,10 +44,15 @@ def test_load_settings_from_env_file(monkeypatch: pytest.MonkeyPatch, tmp_path: 
 
 def test_settings_repr_hides_api_key() -> None:
     secret = "sk-or-super-secret-value"
-    settings = load_settings_helper(secret)
+    respan_secret = "respan-super-secret-value"
+    from diffy.config import Settings
+
+    settings = Settings(openrouter_api_key=secret, respan_api_key=respan_secret)
 
     assert secret not in repr(settings)
     assert secret not in str(settings)
+    assert respan_secret not in repr(settings)
+    assert respan_secret not in str(settings)
 
 
 def test_load_settings_parses_context_caps_and_rejects_invalid(

@@ -38,6 +38,7 @@ class Settings:
     default_model: str = DEFAULT_MODEL
     max_context_tokens: int = DEFAULT_MAX_CONTEXT_TOKENS
     max_tool_output_chars: int = DEFAULT_MAX_TOOL_OUTPUT_CHARS
+    respan_api_key: str | None = field(default=None, repr=False)
 
 
 def _parse_positive_int(env_name: str, default: int) -> int:
@@ -80,6 +81,7 @@ def load_settings(env_file: Path | None = None) -> Settings:
     max_tool_output_chars = _parse_positive_int(
         "DIFFY_MAX_TOOL_OUTPUT_CHARS", DEFAULT_MAX_TOOL_OUTPUT_CHARS
     )
+    respan_api_key = os.getenv("RESPAN_API_KEY", "").strip() or None
 
     return Settings(
         openrouter_api_key=api_key,
@@ -87,4 +89,5 @@ def load_settings(env_file: Path | None = None) -> Settings:
         default_model=default_model,
         max_context_tokens=max_context_tokens,
         max_tool_output_chars=max_tool_output_chars,
+        respan_api_key=respan_api_key,
     )
