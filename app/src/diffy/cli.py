@@ -11,6 +11,7 @@ from rich.markup import escape
 from rich.panel import Panel
 
 from diffy import __version__
+from diffy.benchmark import build_benchmark_table, run_whole_file_vs_diff_benchmark
 from diffy.commands import (
     COMMAND_PREFIX,
     VALID_MODES,
@@ -221,6 +222,7 @@ class ChatSession:
 
 @app.callback(invoke_without_command=True)
 def cli(
+    ctx: typer.Context,
     workspace: Path = typer.Option(
         Path("."),
         "--workspace",
@@ -252,6 +254,10 @@ def cli(
         console.print(f"[bold cyan]diffy[/bold cyan] v{__version__}")
         raise typer.Exit()
 
+    # Do not launch the interactive REPL when a subcommand (e.g. `diffy compare`) was invoked.
+    if ctx.invoked_subcommand is not None:
+        return
+
     if mode not in VALID_MODES:
         console.print(
             f"[red]Error:[/red] Invalid mode '{mode}'. Choose from: {', '.join(VALID_MODES)}."
@@ -275,6 +281,72 @@ def cli(
         console=console,
     )
     session.run()
+
+
+@app.command()
+def compare(
+    prompt: str = typer.Option(
+        ...,
+        "--prompt",
+        "-p",
+        help="Small change request to run in both whole-file and diff modes.",
+    ),
+    test: str = typer.Option(
+        ...,
+        "--test",
+        "-t",
+        help="Shell command that exits 0 if the requested change works (runs inside each temp copy).",
+    ),
+    workspace: Path = typer.Option(
+        Path("."),
+        "--workspace",
+        "-w",
+        help="Source workspace to clone into two identical temporary copies.",
+    ),
+    model: str | None = typer.Option(
+        None,
+        "--model",
+        "-m",
+        help="OpenRouter model ID to benchmark (defaults to DIFFY_DEFAULT_MODEL).",
+    ),
+    target_file: str | None = typer.Option(
+        None,
+        "--file",
+        "-f",
+        help="Optional workspace-relative filename when the workspace has multiple files.",
+    ),
+    retries: int = typer.Option(
+        1,
+        "--retries",
+        min=0,
+        help="Maximum patch retries allowed for diff mode.",
+    ),
+) -> None:
+    """Compare a whole-file edit vs. a unified diff on identical copies of the workspace."""
+    console = Console()
+
+    try:
+        settings = load_settings()
+        source_workspace = Workspace(workspace)
+    except (ConfigError, FileNotFoundError, NotADirectoryError) as exc:
+        console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    selected_model = model or settings.default_model
+    llm_client = OpenRouterClient(settings=settings)
+
+    with console.status(f"[cyan]Running whole-file vs. diff benchmark with {selected_model}...[/cyan]"):
+        rows = run_whole_file_vs_diff_benchmark(
+            source_workspace=source_workspace,
+            llm=llm_client,
+            user_request=prompt,
+            test_command=test,
+            model=selected_model,
+            target_filename=target_file,
+            max_diff_retries=retries,
+        )
+
+    console.print(build_benchmark_table(rows, model=selected_model))
 
 
 def main() -> None:
