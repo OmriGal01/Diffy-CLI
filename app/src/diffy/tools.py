@@ -269,16 +269,20 @@ def build_default_tool_registry(
     @registry.register(
         name="apply_diff",
         description=(
-            "Apply a Git unified diff to an existing file inside the workspace. "
-            "You must read the target file with read_file first. Column 0 of each hunk line "
-            "must be ' ' (context), '-' (removed), or '+' (added) with no line-number prefixes."
+            "Apply a standard Git unified diff to an existing file inside the workspace. "
+            "You MUST read the target file with read_file first. The diff MUST include "
+            "'--- a/<path>', '+++ b/<path>', at least one '@@ -old_start,old_count +new_start,new_count @@' "
+            "hunk header, and column-0 prefixes (' ', '-', '+') with exact indentation and no line-number prefixes."
         ),
         parameters={
             "type": "object",
             "properties": {
                 "diff": {
                     "type": "string",
-                    "description": "Valid Git unified diff starting with '--- a/<path>' and '+++ b/<path>'.",
+                    "description": (
+                        "Raw Git unified diff (no markdown fences) with '--- a/<path>', '+++ b/<path>', "
+                        "and at least one '@@ -old,count +new,count @@' hunk."
+                    ),
                 }
             },
             "required": ["diff"],

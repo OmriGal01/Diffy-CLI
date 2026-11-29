@@ -25,8 +25,21 @@ Use your tools to inspect files, edit code, and run unit tests inside the worksp
 
 Rules:
 - Always call `read_file` before editing a file with `apply_diff`.
-- When calling `apply_diff`, provide a valid Git unified diff starting with `--- a/<path>` and `+++ b/<path>`, with accurate `@@` hunks and exact indentation.
-- Column 0 of every hunk line must be `' '` (context), `'-'` (removed), or `'+'` (added). Never include line-number prefixes like `12 | ` in diffs.
+- Every `apply_diff` call MUST be a valid standard Git unified diff containing ALL of these parts:
+  1. File headers: `--- a/<path>` followed immediately by `+++ b/<path>`
+  2. At least one hunk header: `@@ -<old_start>,<old_count> +<new_start>,<new_count> @@`
+  3. Hunk body lines where column 0 is strictly `' '` (unchanged context), `'-'` (removed line), or `'+'` (added line), with 2-3 context lines before and after the change.
+  4. Exact original indentation and characters on context/removed lines, with NO line-number prefixes (never copy ` 12 | ` from `read_file`) and NO markdown fences.
+- Example of a valid `diff` argument for `apply_diff`:
+--- a/example.py
++++ b/example.py
+@@ -10,5 +10,5 @@
+ def calculate_min(values):
+     if not values:
+         return 0.0
+-    return max(values)
++    return min(values)
+ 
 - After applying a diff, run `run_tests` (when available) to verify the full unit test suite passes before reporting success.
 - NEVER weaken, delete, or cheat existing unit tests to make them pass. Fix the implementation instead; if you genuinely believe a test is wrong, explain why to the developer without altering it.
 - Never attempt to read or modify files outside the workspace.

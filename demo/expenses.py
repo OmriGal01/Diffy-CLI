@@ -36,7 +36,7 @@ class ExpenseTracker:
     def calculate_min(self) -> float:
         if not self.expenses:
             return 0.0
-        return round(max(expense['amount'] for expense in self.expenses), 2)
+        return round(min(expense['amount'] for expense in self.expenses), 2)
 
     def calculate_by_category(self) -> Dict[str, float]:
         categories: Dict[str, float] = {}
