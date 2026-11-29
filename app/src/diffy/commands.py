@@ -199,6 +199,66 @@ def build_default_command_registry() -> CommandRegistry:
         )
         return True
 
+    @registry.register(
+        "protect-tests",
+        "Toggle session-wide test-file edit lock (on/off; repair lock is always automatic)",
+        usage=f"{COMMAND_PREFIX}protect-tests [on|off]",
+    )
+    def _cmd_protect_tests(session: ChatSession, argument: str) -> bool:
+        if not argument:
+            state = "on" if session.protect_tests else "off"
+            session.console.print(
+                f"[bold]Session test protection:[/bold] {state} "
+                "[dim](tests are always locked automatically during repair)[/dim]"
+            )
+            return True
+
+        normalized = argument.lower()
+        if normalized in {"on", "true", "yes"}:
+            session.protect_tests = True
+        elif normalized in {"off", "false", "no"}:
+            session.protect_tests = False
+        else:
+            session.console.print("[red]Usage: /protect-tests [on|off][/red]")
+            return True
+
+        state = "on" if session.protect_tests else "off"
+        session.console.print(f"[green]Session test protection set to:[/green] {state}")
+        return True
+
+    @registry.register("test", "Run the workspace unit tests inside the isolated Docker sandbox")
+    def _cmd_test(session: ChatSession, _argument: str) -> bool:
+        session.run_tests_now()
+        return True
+
+    @registry.register(
+        "timeout",
+        "Show or change the unit test timeout in seconds",
+        usage=f"{COMMAND_PREFIX}timeout [seconds]",
+    )
+    def _cmd_timeout(session: ChatSession, argument: str) -> bool:
+        if session.test_runner is None:
+            session.console.print("[yellow]No test runner configured for this session.[/yellow]")
+            return True
+
+        if not argument:
+            session.console.print(
+                f"[bold]Test timeout:[/bold] {session.test_runner.timeout_seconds:.0f}s"
+            )
+            return True
+
+        try:
+            seconds = float(argument)
+            if seconds <= 0:
+                raise ValueError
+        except ValueError:
+            session.console.print("[red]Test timeout must be a positive number of seconds.[/red]")
+            return True
+
+        session.test_runner.timeout_seconds = seconds
+        session.console.print(f"[green]Test timeout set to:[/green] {seconds:.0f}s")
+        return True
+
     @registry.register("files", "List files in the workspace")
     def _cmd_files(session: ChatSession, _argument: str) -> bool:
         files = session.workspace.list_files()

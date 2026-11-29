@@ -22,6 +22,9 @@ SUGGESTED_MODELS: tuple[str, ...] = (
 DEFAULT_MODEL = SUGGESTED_MODELS[0]
 DEFAULT_MAX_CONTEXT_TOKENS = 12_000
 DEFAULT_MAX_TOOL_OUTPUT_CHARS = 12_000
+DEFAULT_TEST_COMMAND = "python -m pytest -v --tb=short -o cache_dir=/tmp/pytest_cache"
+DEFAULT_TEST_TIMEOUT_SECONDS = 30.0
+DEFAULT_SANDBOX_IMAGE = "diffy-test-sandbox:latest"
 
 
 class ConfigError(RuntimeError):
@@ -41,6 +44,9 @@ class Settings:
     max_context_tokens: int = DEFAULT_MAX_CONTEXT_TOKENS
     max_tool_output_chars: int = DEFAULT_MAX_TOOL_OUTPUT_CHARS
     respan_api_key: str | None = field(default=None, repr=False)
+    test_command: str = DEFAULT_TEST_COMMAND
+    test_timeout_seconds: float = DEFAULT_TEST_TIMEOUT_SECONDS
+    sandbox_image: str = DEFAULT_SANDBOX_IMAGE
 
 
 def _parse_positive_int(env_name: str, default: int) -> int:
@@ -52,6 +58,20 @@ def _parse_positive_int(env_name: str, default: int) -> int:
         value = int(raw)
     except ValueError as exc:
         raise ConfigError(f"{env_name} must be a positive integer, got: {raw!r}") from exc
+    if value <= 0:
+        raise ConfigError(f"{env_name} must be greater than 0, got: {value}")
+    return value
+
+
+def _parse_positive_float(env_name: str, default: float) -> float:
+    """Read an optional positive float environment variable."""
+    raw = os.getenv(env_name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{env_name} must be a positive number, got: {raw!r}") from exc
     if value <= 0:
         raise ConfigError(f"{env_name} must be greater than 0, got: {value}")
     return value
@@ -84,6 +104,13 @@ def load_settings(env_file: Path | None = None) -> Settings:
         "DIFFY_MAX_TOOL_OUTPUT_CHARS", DEFAULT_MAX_TOOL_OUTPUT_CHARS
     )
     respan_api_key = os.getenv("RESPAN_API_KEY", "").strip() or None
+    test_command = os.getenv("DIFFY_TEST_COMMAND", DEFAULT_TEST_COMMAND).strip() or DEFAULT_TEST_COMMAND
+    test_timeout_seconds = _parse_positive_float(
+        "DIFFY_TEST_TIMEOUT", DEFAULT_TEST_TIMEOUT_SECONDS
+    )
+    sandbox_image = (
+        os.getenv("DIFFY_SANDBOX_IMAGE", DEFAULT_SANDBOX_IMAGE).strip() or DEFAULT_SANDBOX_IMAGE
+    )
 
     return Settings(
         openrouter_api_key=api_key,
@@ -92,4 +119,7 @@ def load_settings(env_file: Path | None = None) -> Settings:
         max_context_tokens=max_context_tokens,
         max_tool_output_chars=max_tool_output_chars,
         respan_api_key=respan_api_key,
+        test_command=test_command,
+        test_timeout_seconds=test_timeout_seconds,
+        sandbox_image=sandbox_image,
     )

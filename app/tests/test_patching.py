@@ -164,6 +164,28 @@ def test_apply_diff_ignores_trailing_spaces_on_blank_context_lines(tmp_path: Pat
     assert "return 2" in workspace.read_file("app.py")
 
 
+def test_apply_diff_allows_mid_file_hunk_with_zero_trailing_context(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    workspace.write_file(
+        "expenses.py",
+        "import json\nimport sys\nimport os\n\ndef calculate_min(xs):\n    return max(xs)\n\ndef other():\n    pass\n",
+    )
+
+    # Zero trailing context lines after the modified line (mid-file, not EOF).
+    diff_without_trailing_context = (
+        "--- a/expenses.py\n"
+        "+++ b/expenses.py\n"
+        "@@ -5,2 +5,2 @@\n"
+        " def calculate_min(xs):\n"
+        "-    return max(xs)\n"
+        "+    return min(xs)\n"
+    )
+
+    apply_unified_diff(workspace=workspace, diff_text=diff_without_trailing_context)
+    assert "return min(xs)" in workspace.read_file("expenses.py")
+    assert "def other():" in workspace.read_file("expenses.py")
+
+
 def test_malformed_diff_raises_patch_error(tmp_path: Path) -> None:
     workspace = Workspace(tmp_path)
     with pytest.raises(PatchError):

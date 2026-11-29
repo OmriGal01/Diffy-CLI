@@ -35,6 +35,24 @@ FAILED tests/test_expenses.py::test_total - AssertionError: assert 10.0 == 15.5
     assert "AssertionError: assert 10.0 == 15.5" in failures[0].message
 
 
+def test_parse_pytest_output_extracts_full_error_when_summary_is_truncated() -> None:
+    truncated_output = """
+================================== FAILURES ===================================
+_______________________ test_calculate_min_handles_empty ______________________
+tests/test_expenses.py:48: in test_calculate_min_handles_empty
+    assert tracker.calculate_min() == 3.50
+E   AssertionError: assert 19.99 == 3.5
+=========================== short test summary info ===========================
+FAILED tests/test_expenses.py::test_calculate_min_handles_empty
+========================= 1 failed, 2 passed in 0.15s =========================
+"""
+    passed, failed, errors, skipped, failures = parse_pytest_output(truncated_output)
+    assert (passed, failed, errors, skipped) == (2, 1, 0, 0)
+    assert len(failures) == 1
+    assert failures[0].test_name == "tests/test_expenses.py::test_calculate_min_handles_empty"
+    assert failures[0].message == "AssertionError: assert 19.99 == 3.5"
+
+
 def test_docker_runner_uses_sealed_flags_and_excludes_secrets(tmp_path: Path) -> None:
     workspace = Workspace(tmp_path)
     workspace.write_file("expenses.py", "x = 1\n")

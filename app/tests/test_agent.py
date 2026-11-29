@@ -7,7 +7,8 @@ from typing import Any
 from diffy.agent import AGENT_SYSTEM_PROMPT, run_agent_turn
 from diffy.context import ContextManager
 from diffy.llm import ModelResponse, ToolCall
-from diffy.tools import build_default_tool_registry
+from diffy.test_runner import TestFailure, TestRunResult
+from diffy.tools import ToolSessionState, build_default_tool_registry
 from diffy.workspace import Workspace
 
 
@@ -151,3 +152,165 @@ def test_agent_loop_enforces_model_call_limit(tmp_path: Path) -> None:
     assert result.max_model_calls == 2
     assert result.tool_calls_executed == 2
     assert "limit (2)" in result.final_reply
+
+
+class ScriptedTestRunner:
+    """Mock test runner returning a scripted sequence of TestRunResults."""
+
+    def __init__(self, results: list[TestRunResult]) -> None:
+        self._results = list(results)
+        self.run_count = 0
+
+    def run(self, workspace: Workspace, extra_files=None, on_waiting=None) -> TestRunResult:
+        self.run_count += 1
+        return self._results.pop(0)
+
+
+def test_agent_auto_runs_tests_after_edit_and_repairs_failure(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    workspace.write_file("calc.py", "def add(a, b):\n    return a - b\n")
+    workspace.write_file("tests/test_calc.py", "from calc import add\ndef test_add():\n    assert add(2, 3) == 5\n")
+
+    failing_result = TestRunResult(
+        command="pytest",
+        sandbox="docker",
+        timeout_seconds=30.0,
+        exit_code=1,
+        passed=0,
+        failed=1,
+        errors=0,
+        skipped=0,
+        failures=(TestFailure("tests/test_calc.py::test_add", "AssertionError: assert -1 == 5"),),
+        raw_output="FAILED tests/test_calc.py::test_add - AssertionError: assert -1 == 5",
+    )
+    passing_result = TestRunResult(
+        command="pytest",
+        sandbox="docker",
+        timeout_seconds=30.0,
+        exit_code=0,
+        passed=1,
+        failed=0,
+        errors=0,
+        skipped=0,
+        failures=(),
+        raw_output="1 passed in 0.05s",
+    )
+
+    runner = ScriptedTestRunner([failing_result, passing_result])
+    state = ToolSessionState()
+    tools = build_default_tool_registry(
+        workspace, auto_approve=True, test_runner=runner, state=state
+    )
+    context = ContextManager(system_prompt=AGENT_SYSTEM_PROMPT)
+
+    # First edit introduces a still-wrong return (a * b); model tries to finish without running tests.
+    bad_fix_diff = (
+        "--- a/calc.py\n"
+        "+++ b/calc.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        " def add(a, b):\n"
+        "-    return a - b\n"
+        "+    return a * b\n"
+    )
+    # Second edit fixes it properly to a + b.
+    good_fix_diff = (
+        "--- a/calc.py\n"
+        "+++ b/calc.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        " def add(a, b):\n"
+        "-    return a * b\n"
+        "+    return a + b\n"
+    )
+
+    fake_llm = FakeToolChatClient(
+        [
+            ModelResponse("", "test-model", 10, 10, 20, 0.0, 0.1, tool_calls=(
+                ToolCall("c1", "read_file", json.dumps({"path": "calc.py"})),
+            )),
+            ModelResponse("", "test-model", 10, 10, 20, 0.0, 0.1, tool_calls=(
+                ToolCall("c2", "apply_diff", json.dumps({"diff": bad_fix_diff})),
+            )),
+            # Model tries to finish without running tests -> harness auto-runs tests -> FAILS -> feeds back!
+            ModelResponse("Done!", "test-model", 10, 5, 15, 0.0, 0.1),
+            # Model repairs the bug using the failure feedback.
+            ModelResponse("", "test-model", 20, 15, 35, 0.0, 0.1, tool_calls=(
+                ToolCall("c3", "apply_diff", json.dumps({"diff": good_fix_diff})),
+            )),
+            # Model finishes -> harness auto-runs tests -> PASSES!
+            ModelResponse("Fixed add() and verified tests.", "test-model", 20, 10, 30, 0.0, 0.1),
+        ]
+    )
+
+    result = run_agent_turn(
+        user_request="Fix add() in calc.py.",
+        llm=fake_llm,
+        tools=tools,
+        context=context,
+        model="test-model",
+        max_model_calls=8,
+        workspace=workspace,
+        test_runner=runner,
+        tool_state=state,
+    )
+
+    assert result.stop_reason == "completed"
+    assert result.edited_files is True
+    assert result.edit_verified is True
+    assert runner.run_count == 2
+    assert workspace.read_file("calc.py") == "def add(a, b):\n    return a + b\n"
+    # Repair lock is released once the turn finishes.
+    assert state.repair_lock is False
+
+
+def test_agent_marks_edit_unverified_when_no_tests_ran(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    workspace.write_file("calc.py", "x = 1\n")
+
+    no_tests_result = TestRunResult(
+        command="pytest",
+        sandbox="docker",
+        timeout_seconds=30.0,
+        exit_code=5,
+        passed=0,
+        failed=0,
+        errors=0,
+        skipped=0,
+        failures=(),
+        raw_output="collected 0 items",
+    )
+    runner = ScriptedTestRunner([no_tests_result])
+    state = ToolSessionState()
+    tools = build_default_tool_registry(
+        workspace, auto_approve=True, test_runner=runner, state=state
+    )
+    context = ContextManager(system_prompt=AGENT_SYSTEM_PROMPT)
+
+    diff_text = "--- a/calc.py\n+++ b/calc.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+    fake_llm = FakeToolChatClient(
+        [
+            ModelResponse("", "test-model", 10, 10, 20, 0.0, 0.1, tool_calls=(
+                ToolCall("c1", "read_file", json.dumps({"path": "calc.py"})),
+            )),
+            ModelResponse("", "test-model", 10, 10, 20, 0.0, 0.1, tool_calls=(
+                ToolCall("c2", "apply_diff", json.dumps({"diff": diff_text})),
+            )),
+            ModelResponse("Updated x.", "test-model", 10, 5, 15, 0.0, 0.1),
+        ]
+    )
+
+    result = run_agent_turn(
+        user_request="Set x to 2.",
+        llm=fake_llm,
+        tools=tools,
+        context=context,
+        model="test-model",
+        max_model_calls=5,
+        workspace=workspace,
+        test_runner=runner,
+        tool_state=state,
+    )
+
+    assert result.stop_reason == "edit_unverified"
+    assert result.edited_files is True
+    assert result.edit_verified is False
+    assert "No tests ran" in result.final_reply

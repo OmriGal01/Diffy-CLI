@@ -34,7 +34,13 @@ from diffy.context import CompactionResult, ContextManager
 from diffy.diff_edit import DiffEditResult, apply_diff_request
 from diffy.llm import ModelResponse, OpenRouterClient, ToolCall
 from diffy.patching import render_diff_preview
-from diffy.tools import ToolExecutionResult, ToolRegistry, build_default_tool_registry
+from diffy.test_runner import DockerTestRunner, TestRunResult
+from diffy.tools import (
+    ToolExecutionResult,
+    ToolRegistry,
+    ToolSessionState,
+    build_default_tool_registry,
+)
 from diffy.tracing import TracingManager
 from diffy.whole_file import (
     WholeFileParseError,
@@ -96,12 +102,43 @@ def _format_agent_metrics(result: AgentRunResult) -> str:
         elapsed_seconds=result.total_elapsed_seconds,
         cost_usd=result.total_cost_usd,
     )
+    verified_part = ""
+    if result.edited_files:
+        verified_label = "VERIFIED" if result.edit_verified else "UNVERIFIED"
+        verified_part = f" | edit={verified_label}"
     return (
         f"calls={result.calls_made}/{result.max_model_calls} | "
-        f"stop_reason={result.stop_reason} | "
+        f"stop_reason={result.stop_reason}{verified_part} | "
         f"tools={result.tool_calls_executed} | "
         f"{base}"
     )
+
+
+def render_test_result_panel(result: TestRunResult) -> Panel:
+    """Build a Rich Panel displaying command, timeout, counts, and failing test details."""
+    status_line = (
+        "[bold green]VERIFIED (ALL PASSED)[/bold green]"
+        if result.verified
+        else f"[bold red]UNVERIFIED[/bold red] — {escape(result.unverified_reason or 'failed')}"
+    )
+    lines = [
+        f"[dim]Command:[/dim] {escape(result.command)}",
+        f"[dim]Sandbox:[/dim] {escape(result.sandbox)} | [dim]Timeout:[/dim] {result.timeout_seconds:.0f}s",
+        f"[dim]Status:[/dim]  {status_line}",
+        (
+            f"[dim]Counts:[/dim]  [green]{result.passed} passed[/green], "
+            f"[red]{result.failed} failed[/red], "
+            f"[yellow]{result.errors} errors[/yellow], "
+            f"{result.skipped} skipped"
+        ),
+    ]
+    if result.failures:
+        lines.append("[bold red]Failing tests:[/bold red]")
+        for failure in result.failures:
+            lines.append(f"  - [bold]{escape(failure.test_name)}[/bold]: {escape(failure.message)}")
+
+    border = "green" if result.verified else "red"
+    return Panel("\n".join(lines), title="Unit Test Results", border_style=border)
 
 
 class ChatSession:
@@ -115,12 +152,15 @@ class ChatSession:
         mode: str = "agent",
         max_model_calls: int = DEFAULT_MAX_MODEL_CALLS,
         auto_approve: bool = False,
+        protect_tests: bool = False,
         console: Console | None = None,
         input_fn: Callable[[str], str] = input,
         registry: CommandRegistry | None = None,
         context: ContextManager | None = None,
         tools: ToolRegistry | None = None,
         tracer: TracingManager | None = None,
+        test_runner: DockerTestRunner | None = None,
+        tool_state: ToolSessionState | None = None,
     ) -> None:
         self.workspace = workspace
         self.llm = llm
@@ -128,10 +168,13 @@ class ChatSession:
         self.mode = mode if mode in VALID_MODES else "agent"
         self.max_model_calls = max_model_calls
         self.auto_approve = auto_approve
+        self.protect_tests = protect_tests
         self.console = console or Console()
         self._input_fn = input_fn
         self.registry = registry or build_default_command_registry()
         self.tracer = tracer or TracingManager(respan_api_key=None)
+        self.test_runner = test_runner
+        self.tool_state = tool_state or ToolSessionState()
         self.context = context or ContextManager(
             system_prompt=AGENT_SYSTEM_PROMPT,
             max_context_tokens=DEFAULT_MAX_CONTEXT_TOKENS,
@@ -141,19 +184,31 @@ class ChatSession:
             workspace=self.workspace,
             preview_and_confirm=self._preview_and_confirm_diff,
             auto_approve=lambda: self.auto_approve,
+            test_runner=self.test_runner,
+            protect_tests=lambda: self.protect_tests,
+            state=self.tool_state,
+            on_test_result=self._display_test_result,
         )
 
     def print_banner(self) -> None:
-        """Display the Diffy header with workspace, model, mode, and tracing info."""
+        """Display the Diffy header with workspace, model, sandbox, and tracing info."""
         auto_state = "on" if self.auto_approve else "off"
         respan_state = "enabled" if self.tracer.enabled else "disabled"
+        sandbox_line = ""
+        if self.test_runner is not None:
+            sandbox_line = (
+                f"\n[dim]Test sandbox:[/dim] {escape(self.test_runner.sandbox_label)} "
+                f"(timeout={self.test_runner.timeout_seconds:.0f}s, "
+                f"status={escape(self.test_runner.status_message)})"
+            )
         banner_body = (
             f"[bold cyan]Diffy[/bold cyan] v{__version__}\n"
             f"[dim]Workspace:[/dim]    {self.workspace.root}\n"
             f"[dim]Model:[/dim]        {self.model}\n"
             f"[dim]Mode:[/dim]         {self.mode} "
             f"(limit={self.max_model_calls}, auto-approve={auto_state})\n"
-            f"[dim]Respan trace:[/dim] {respan_state}\n"
+            f"[dim]Respan trace:[/dim] {respan_state}"
+            f"{sandbox_line}\n"
             f"[dim]Commands:[/dim]     {self.registry.summary_list()}"
         )
         self.console.print(Panel.fit(banner_body, border_style="cyan"))
@@ -170,6 +225,33 @@ class ChatSession:
     def handle_command(self, raw_line: str) -> bool:
         """Dispatch a slash command through the registry."""
         return self.registry.dispatch(self, raw_line)
+
+    def _ensure_docker_ready_before_work(self) -> None:
+        """Block until background Docker warmup completes, showing a clear loading status."""
+        if self.test_runner is None or self.test_runner.is_ready:
+            return
+        with self.console.status("[cyan]Waiting for Docker Engine to finish loading...[/cyan]"):
+            ready, error = self.test_runner.wait_until_ready()
+        if ready:
+            self.console.print("[green]Docker Engine is ready.[/green]")
+        elif error:
+            self.console.print(f"[yellow]Docker sandbox unavailable:[/yellow] {escape(error)}")
+
+    def _display_test_result(self, result: TestRunResult) -> None:
+        """Print the structured test summary panel whenever tests run."""
+        self.console.print(render_test_result_panel(result))
+
+    def run_tests_now(self) -> None:
+        """Run the workspace test suite on demand via /test."""
+        if self.test_runner is None:
+            self.console.print("[yellow]No test runner configured for this session.[/yellow]")
+            return
+        self._ensure_docker_ready_before_work()
+        with self.console.status(
+            f"[cyan]Running tests (timeout={self.test_runner.timeout_seconds:.0f}s)...[/cyan]"
+        ):
+            result = self.test_runner.run(self.workspace)
+        self._display_test_result(result)
 
     def compact_context(self) -> None:
         """Manually compact conversation history using the currently selected model."""
@@ -212,7 +294,9 @@ class ChatSession:
         status = "[green]ok[/green]" if result.ok else "[red]error[/red]"
         first_line = result.output.splitlines()[0] if result.output else ""
         preview = first_line if len(first_line) <= 90 else first_line[:87] + "..."
-        self.console.print(f"  [cyan]tool[/cyan] {call.name} → {status}: [dim]{escape(preview)}[/dim]")
+        self.console.print(
+            f"  [cyan]tool[/cyan] {call.name} → {status}: [dim]{escape(preview)}[/dim]"
+        )
 
     def _report_auto_compaction(self, result: CompactionResult) -> None:
         """Notify the user when auto-compaction shrinks context before a model call."""
@@ -231,7 +315,8 @@ class ChatSession:
             self._handle_whole_file_prompt(user_request)
 
     def _handle_agent_prompt(self, user_request: str) -> None:
-        """Run the native tool-calling loop and print reply, call count, limit, and stop reason."""
+        """Wait for Docker sandbox readiness, run the tool-calling loop, and print results."""
+        self._ensure_docker_ready_before_work()
         try:
             result = run_agent_turn(
                 user_request=user_request,
@@ -241,7 +326,11 @@ class ChatSession:
                 model=self.model,
                 max_model_calls=self.max_model_calls,
                 tracer=self.tracer,
+                workspace=self.workspace,
+                test_runner=self.test_runner,
+                tool_state=self.tool_state,
                 on_tool_call=self._report_tool_call,
+                on_test_result=self._display_test_result,
                 on_compact=self._report_auto_compaction,
             )
         except Exception as exc:
@@ -250,6 +339,8 @@ class ChatSession:
 
         if result.stop_reason == "completed":
             self.console.print(f"[bold green]Diffy:[/bold green] {result.final_reply}")
+        elif result.stop_reason == "edit_unverified":
+            self.console.print(f"[bold red]{result.final_reply}[/bold red]")
         else:
             self.console.print(f"[yellow]{result.final_reply}[/yellow]")
         self.console.print(f"[dim]{_format_agent_metrics(result)}[/dim]")
@@ -361,6 +452,17 @@ def cli(
         "--auto-approve",
         help="Apply validated diffs automatically without prompting [y/N].",
     ),
+    test_timeout: float | None = typer.Option(
+        None,
+        "--test-timeout",
+        min=1.0,
+        help="Timeout in seconds for isolated unit test runs (defaults to DIFFY_TEST_TIMEOUT).",
+    ),
+    test_cmd: str | None = typer.Option(
+        None,
+        "--test-cmd",
+        help="Command executed inside the Docker test sandbox (defaults to pytest).",
+    ),
     version: bool = typer.Option(
         False,
         "--version",
@@ -401,6 +503,16 @@ def cli(
         max_context_tokens=settings.max_context_tokens,
         max_tool_output_chars=settings.max_tool_output_chars,
     )
+    test_runner = DockerTestRunner(
+        test_command=test_cmd or settings.test_command,
+        timeout_seconds=test_timeout or settings.test_timeout_seconds,
+        sandbox_image=settings.sandbox_image,
+    )
+    # Start warming up Docker Engine asynchronously so the user can type immediately.
+    test_runner.start_background_warmup(
+        on_status=lambda msg: console.print(f"[cyan]{escape(msg)}[/cyan]")
+    )
+
     session = ChatSession(
         workspace=target_workspace,
         llm=llm_client,
@@ -411,6 +523,7 @@ def cli(
         console=console,
         context=context_manager,
         tracer=tracer,
+        test_runner=test_runner,
     )
     try:
         session.run()

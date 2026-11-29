@@ -30,6 +30,7 @@ _SUMMARY_COUNT_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _FAILED_LINE_PATTERN = re.compile(r"^(?:FAILED|ERROR)\s+([^\s]+)(?:\s+-\s+(.*))?$")
+_FAILURE_SECTION_HEADER = re.compile(r"^_{3,}\s+([^\s]+)\s+_{3,}$")
 _SECRET_FILENAME_PREFIXES = (".env",)
 
 
@@ -95,6 +96,35 @@ class TestRunResult:
         return None
 
 
+def _extract_failure_details_by_short_name(lines: list[str]) -> dict[str, str]:
+    """Pull full 'E   ...' error lines from pytest's FAILURES section keyed by test name."""
+    details: dict[str, str] = {}
+    current_test: str | None = None
+    error_lines: list[str] = []
+
+    def _flush() -> None:
+        if current_test and error_lines:
+            details[current_test] = " | ".join(error_lines)
+
+    for line in lines:
+        header_match = _FAILURE_SECTION_HEADER.match(line.strip())
+        if header_match:
+            _flush()
+            current_test = header_match.group(1)
+            error_lines = []
+            continue
+        if current_test is not None:
+            if line.startswith("===") or line.startswith("---"):
+                _flush()
+                current_test = None
+                error_lines = []
+            elif line.startswith("E   "):
+                error_lines.append(line[4:].strip())
+
+    _flush()
+    return details
+
+
 def parse_pytest_output(output: str) -> tuple[int, int, int, int, tuple[TestFailure, ...]]:
     """Extract (passed, failed, errors, skipped, failures) from pytest -v --tb=short output."""
     passed = 0
@@ -105,13 +135,20 @@ def parse_pytest_output(output: str) -> tuple[int, int, int, int, tuple[TestFail
     seen_failures: set[str] = set()
 
     lines = output.replace("\r\n", "\n").splitlines()
+    detailed_errors = _extract_failure_details_by_short_name(lines)
 
     # Extract failing/erroring test names and error messages from pytest's short summary lines.
     for line in lines:
         match = _FAILED_LINE_PATTERN.match(line.strip())
         if match:
             test_name = match.group(1)
-            message = (match.group(2) or "Test failed (see output).").strip()
+            summary_msg = (match.group(2) or "").strip()
+            short_name = test_name.split("::")[-1]
+            # Prefer the full FAILURES-section 'E   ...' line when short summary is missing or truncated.
+            if (not summary_msg or summary_msg.endswith("...")) and short_name in detailed_errors:
+                message = detailed_errors[short_name]
+            else:
+                message = summary_msg or "Test failed (see output)."
             if test_name not in seen_failures:
                 seen_failures.add(test_name)
                 failures.append(TestFailure(test_name=test_name, message=message))
@@ -334,10 +371,10 @@ class DockerTestRunner:
             return f"Failed to build sandbox image '{self.sandbox_image}': {err}"
         return None
 
-    def _warmup_worker(self, on_status: Callable[[str], None] | None) -> None:
-        """Background worker that ensures Docker Engine is running and sandbox image exists."""
+    def _warmup_worker(self, already_responsive: bool, info_err: str | None) -> None:
+        """Background worker that finishes booting Docker Engine and checks the sandbox image."""
         try:
-            responsive, info_err = self._docker_engine_responsive()
+            responsive = already_responsive
             if not responsive:
                 if info_err and "not installed" in info_err:
                     self._finish_warmup(False, info_err, "unavailable")
@@ -352,9 +389,6 @@ class DockerTestRunner:
                     return
 
                 self._set_status("starting Docker Engine...")
-                if on_status is not None:
-                    on_status("Docker Engine is loading in the background...")
-
                 launched = self._launch_docker()
                 if not launched:
                     self._finish_warmup(
@@ -401,16 +435,26 @@ class DockerTestRunner:
         self,
         on_status: Callable[[str], None] | None = None,
     ) -> None:
-        """Kick off async Docker Engine warmup in a daemon thread (non-blocking)."""
+        """Check Docker quickly, notify synchronously if loading, then warm up asynchronously.
+
+        Notifying on the calling thread prevents background prints from colliding with
+        the interactive `diffy>` input prompt.
+        """
         with self._lock:
             if self._warmup_started:
                 return
             self._warmup_started = True
             self._status_message = "checking Docker Engine..."
 
+        responsive, info_err = self._docker_engine_responsive()
+        if not responsive and self.auto_start_docker and not (info_err and "not installed" in info_err):
+            self._set_status("loading in background...")
+            if on_status is not None:
+                on_status("Docker Engine is loading in the background...")
+
         thread = threading.Thread(
             target=self._warmup_worker,
-            args=(on_status,),
+            args=(responsive, info_err),
             name="diffy-docker-warmup",
             daemon=True,
         )

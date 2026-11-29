@@ -120,10 +120,11 @@ def _stage_and_check_patch(
     patch_file = temp_root / ".diffy.patch"
     patch_file.write_bytes(normalized_diff.encode("utf-8"))
 
-    # --recount tolerates miscounted @@ hunk totals from LLMs while still strictly
-    # verifying every context and removed line against the file on disk.
+    # --recount tolerates miscounted @@ hunk totals from LLMs, and --unidiff-zero allows
+    # mid-file hunks that omit leading/trailing context lines while still strictly verifying
+    # every context and removed line against the file on disk.
     check_run = subprocess.run(
-        ["git", "apply", "--check", "--recount", str(patch_file)],
+        ["git", "apply", "--check", "--recount", "--unidiff-zero", str(patch_file)],
         cwd=temp_root,
         capture_output=True,
         text=True,
@@ -202,7 +203,7 @@ def apply_unified_diff(
         patch_file = _stage_and_check_patch(temp_root, resolved_targets, normalized_diff)
 
         apply_run = subprocess.run(
-            ["git", "apply", "--recount", str(patch_file)],
+            ["git", "apply", "--recount", "--unidiff-zero", str(patch_file)],
             cwd=temp_root,
             capture_output=True,
             text=True,

@@ -158,6 +158,10 @@ def test_chat_session_compact_context_and_clear_commands(tmp_path: Path) -> None
     assert session.context.stats().message_count == 0
     assert session.handle_command("/auto-approve on") is True
     assert session.auto_approve is True
+    assert session.handle_command("/protect-tests on") is True
+    assert session.protect_tests is True
+    assert session.handle_command("/protect-tests off") is True
+    assert session.protect_tests is False
     assert session.handle_command("/limit 3") is True
     assert session.max_model_calls == 3
 

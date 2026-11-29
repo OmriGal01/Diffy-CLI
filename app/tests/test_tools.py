@@ -3,7 +3,8 @@
 import json
 from pathlib import Path
 
-from diffy.tools import build_default_tool_registry
+from diffy.test_runner import TestFailure, TestRunResult
+from diffy.tools import ToolSessionState, build_default_tool_registry, is_test_file
 from diffy.workspace import Workspace
 
 
@@ -136,3 +137,69 @@ def test_apply_diff_failure_includes_surrounding_lines_from_disk(tmp_path: Path)
     assert res.ok is False
     assert "Actual lines" in res.output
     assert "   2 | line2" in res.output
+
+
+def test_is_test_file_detection_and_repair_lock_blocks_test_edits(tmp_path: Path) -> None:
+    assert is_test_file("tests/test_expenses.py") is True
+    assert is_test_file("test_calc.py") is True
+    assert is_test_file("calc_test.py") is True
+    assert is_test_file("expenses.py") is False
+
+    workspace = Workspace(tmp_path)
+    workspace.write_file("tests/test_calc.py", "def test_one():\n    assert 1 == 1\n")
+
+    class FailingRunner:
+        def run(self, ws: Workspace, extra_files=None, on_waiting=None) -> TestRunResult:
+            return TestRunResult(
+                command="pytest",
+                sandbox="docker",
+                timeout_seconds=30.0,
+                exit_code=1,
+                passed=0,
+                failed=1,
+                errors=0,
+                skipped=0,
+                failures=(TestFailure("tests/test_calc.py::test_one", "AssertionError"),),
+                raw_output="FAILED tests/test_calc.py::test_one",
+            )
+
+    state = ToolSessionState()
+    registry = build_default_tool_registry(
+        workspace,
+        auto_approve=True,
+        test_runner=FailingRunner(),
+        protect_tests=False,
+        state=state,
+    )
+    assert "run_tests" in registry.tool_names
+
+    # Before any test failure, editing a test file is allowed when protect_tests=False.
+    registry.execute("read_file", json.dumps({"path": "tests/test_calc.py"}))
+    ok_diff = (
+        "--- a/tests/test_calc.py\n"
+        "+++ b/tests/test_calc.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        " def test_one():\n"
+        "-    assert 1 == 1\n"
+        "+    assert 2 == 2\n"
+    )
+    assert registry.execute("apply_diff", json.dumps({"diff": ok_diff})).ok is True
+
+    # Running failing tests automatically activates repair_lock for this turn.
+    test_res = registry.execute("run_tests", "{}")
+    assert test_res.ok is True
+    assert state.repair_lock is True
+
+    # Attempting to alter the test file during repair is now strictly blocked.
+    cheat_diff = (
+        "--- a/tests/test_calc.py\n"
+        "+++ b/tests/test_calc.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        " def test_one():\n"
+        "-    assert 2 == 2\n"
+        "+    assert True\n"
+    )
+    blocked = registry.execute("apply_diff", json.dumps({"diff": cheat_diff}))
+    assert blocked.ok is False
+    assert "blocked during test repair" in blocked.output
+    assert "assert 2 == 2" in workspace.read_file("tests/test_calc.py")

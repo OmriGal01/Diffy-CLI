@@ -1,4 +1,4 @@
-"""Tool registry and Milestone 3 workspace tools (read_file, apply_diff)."""
+"""Tool registry and workspace tools (read_file, apply_diff, run_tests)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from diffy.patching import (
     PatchApplyError,
@@ -17,9 +17,46 @@ from diffy.patching import (
     compute_content_sha256,
     normalize_unified_diff,
 )
+from diffy.test_runner import TestRunResult, format_test_result_for_model
 from diffy.workspace import Workspace, WorkspaceBoundaryError
 
 ToolHandler = Callable[[dict[str, Any]], str]
+
+
+class TestRunnerProtocol(Protocol):
+    """Minimal interface expected from a test runner (simplifies mocking in tests)."""
+
+    def run(
+        self,
+        workspace: Workspace,
+        extra_files: dict[str, str] | None = None,
+        on_waiting: Callable[[str], None] | None = None,
+    ) -> TestRunResult: ...
+
+
+@dataclass
+class ToolSessionState:
+    """Shared per-turn state coordinating edit verification and test-file locking."""
+
+    repair_lock: bool = False
+    edited_in_turn: bool = False
+    tests_run_since_last_edit: bool = False
+    last_test_result: TestRunResult | None = None
+
+    def reset_for_turn(self) -> None:
+        """Reset turn-scoped flags at the start of a new developer prompt."""
+        self.repair_lock = False
+        self.edited_in_turn = False
+        self.tests_run_since_last_edit = False
+        self.last_test_result = None
+
+    def record_test_result(self, result: TestRunResult) -> None:
+        """Record a test run outcome and lock test files if tests failed."""
+        self.last_test_result = result
+        self.tests_run_since_last_edit = True
+        if not result.verified and (result.failed > 0 or result.errors > 0 or result.total_ran > 0):
+            # Entering repair after a failing test run locks test files for the rest of this turn.
+            self.repair_lock = True
 
 
 @dataclass(frozen=True)
@@ -133,6 +170,17 @@ class ToolRegistry:
 _PATCH_FAILED_LINE_PATTERN = re.compile(r"patch failed:\s+([^\s:]+):(\d+)")
 
 
+def is_test_file(rel_path: str) -> bool:
+    """Return True if a workspace-relative path looks like a unit test file."""
+    path = Path(rel_path)
+    parent_parts = {part.lower() for part in path.parts[:-1]}
+    if "tests" in parent_parts or "test" in parent_parts:
+        return True
+    filename = path.name.lower()
+    stem = path.stem.lower()
+    return filename.startswith("test_") or stem.endswith("_test")
+
+
 def _format_failure_context(workspace: Workspace, error_message: str, radius: int = 5) -> str:
     """Append actual surrounding lines from disk when git apply reports a failing line."""
     match = _PATCH_FAILED_LINE_PATTERN.search(error_message)
@@ -149,13 +197,8 @@ def _format_failure_context(workspace: Workspace, error_message: str, radius: in
     target_line = max(1, min(int(raw_line_no), len(lines)))
     start = max(1, target_line - radius)
     end = min(len(lines), target_line + radius)
-    snippet = "\n".join(
-        f"{idx:>4} | {lines[idx - 1]}" for idx in range(start, end + 1)
-    )
-    return (
-        f"{error_message}\n\n"
-        f"Actual lines {start}-{end} of {rel_path}:\n{snippet}"
-    )
+    snippet = "\n".join(f"{idx:>4} | {lines[idx - 1]}" for idx in range(start, end + 1))
+    return f"{error_message}\n\nActual lines {start}-{end} of {rel_path}:\n{snippet}"
 
 
 def _format_numbered_file(content: str) -> str:
@@ -174,18 +217,26 @@ def build_default_tool_registry(
     workspace: Workspace,
     preview_and_confirm: Callable[[str], bool] | None = None,
     auto_approve: Callable[[], bool] | bool = False,
+    test_runner: TestRunnerProtocol | None = None,
+    protect_tests: Callable[[], bool] | bool = False,
+    state: ToolSessionState | None = None,
+    on_test_result: Callable[[TestRunResult], None] | None = None,
 ) -> ToolRegistry:
-    """Register the Milestone 3 workspace tools (read_file and apply_diff).
+    """Register workspace tools (read_file, apply_diff, and optionally run_tests).
 
-    `auto_approve` can be a bool or a zero-arg callable so the user can toggle
-    automatic edits mid-session without rebuilding the registry.
+    `auto_approve` and `protect_tests` accept either bools or zero-arg callables
+    so they can be toggled live during an interactive session.
     """
     registry = ToolRegistry()
+    session_state = state if state is not None else ToolSessionState()
     # Tracks SHA-256 digests of files read by the model so apply_diff can catch stale edits.
     read_file_hashes: dict[str, str] = {}
 
     def _is_auto_approve() -> bool:
         return auto_approve() if callable(auto_approve) else bool(auto_approve)
+
+    def _is_protect_tests() -> bool:
+        return protect_tests() if callable(protect_tests) else bool(protect_tests)
 
     @registry.register(
         name="read_file",
@@ -246,6 +297,19 @@ def build_default_tool_registry(
         for raw_target in target_paths:
             resolved_target = workspace.resolve_path(raw_target)
             rel_target = resolved_target.relative_to(workspace.root).as_posix()
+
+            # Gatekeeper: keep tests unchanged during repair (or when /protect-tests is on).
+            if (session_state.repair_lock or _is_protect_tests()) and is_test_file(rel_target):
+                reason = (
+                    "during test repair"
+                    if session_state.repair_lock
+                    else "because test protection is enabled"
+                )
+                raise ValueError(
+                    f"Editing test file '{rel_target}' is blocked {reason}. "
+                    "Fix the implementation instead, or tell the developer if the test itself appears wrong."
+                )
+
             canonical_targets.append(rel_target)
             if resolved_target.is_file():
                 if rel_target not in read_file_hashes:
@@ -283,6 +347,31 @@ def build_default_tool_registry(
                     workspace.read_file(rel_target)
                 )
 
+        session_state.edited_in_turn = True
+        session_state.tests_run_since_last_edit = False
+
         return f"Successfully applied diff to: {', '.join(canonical_targets)}"
+
+    if test_runner is not None:
+
+        @registry.register(
+            name="run_tests",
+            description=(
+                "Run the workspace unit test suite inside a disposable, no-network, "
+                "no-secrets sandbox. Returns command, exit status, pass/fail counts, "
+                "failing test names and error messages, and full output."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        )
+        def _tool_run_tests(_args: dict[str, Any]) -> str:
+            result = test_runner.run(workspace)
+            session_state.record_test_result(result)
+            if on_test_result is not None:
+                on_test_result(result)
+            return format_test_result_for_model(result)
 
     return registry
