@@ -13,6 +13,13 @@ def calculate_total(expenses: List[Expense]) -> float:
     return round(sum(expense['amount'] for expense in expenses), 2)
 
 
+def calculate_average(expenses: List[Expense]) -> float:
+    """Mean expense amount rounded to 2 decimals (0.0 when empty)."""
+    if not expenses:
+        return 0.0
+    return round(sum(expense['amount'] for expense in expenses) / len(expenses), 2)
+
+
 def calculate_min(expenses: List[Expense]) -> float:
     """Smallest single expense amount (0.0 when there are no expenses)."""
     if not expenses:

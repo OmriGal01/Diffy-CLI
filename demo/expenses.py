@@ -29,6 +29,9 @@ class ExpenseTracker:
     def calculate_total(self) -> float:
         return analytics.calculate_total(self.expenses)
 
+    def calculate_average(self) -> float:
+        return analytics.calculate_average(self.expenses)
+
     def calculate_min(self) -> float:
         return analytics.calculate_min(self.expenses)
 
@@ -39,7 +42,7 @@ class ExpenseTracker:
 def main() -> None:
     if len(sys.argv) < 2:
         print("Usage: python expenses.py <json_file> <command> [args]")
-        print("Commands:\n  add <amount> <category> <description>\n  total\n  by-category\n  count\n  min")
+        print("Commands:\n  add <amount> <category> <description>\n  total\n  average\n  by-category\n  count\n  min")
         sys.exit(1)
 
     json_file = sys.argv[1]
@@ -71,6 +74,9 @@ def main() -> None:
         elif command == 'min':
             min_amount = tracker.calculate_min()
             print(f"Min: {min_amount:.2f}")
+        elif command == 'average':
+            average = tracker.calculate_average()
+            print(f"Average: {average:.2f}")
         else:
             print("Invalid command or arguments")
             sys.exit(1)
