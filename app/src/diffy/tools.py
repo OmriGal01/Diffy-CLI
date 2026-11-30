@@ -17,8 +17,13 @@ from diffy.patching import (
     compute_content_sha256,
     normalize_unified_diff,
 )
+from diffy.search import (
+    DEFAULT_MAX_SEARCH_RESULTS,
+    format_search_result,
+    search_workspace_text,
+)
 from diffy.test_runner import TestRunResult, format_test_result_for_model
-from diffy.workspace import Workspace, WorkspaceBoundaryError
+from diffy.workspace import Workspace, WorkspaceBoundaryError, is_secret_filename
 
 ToolHandler = Callable[[dict[str, Any]], str]
 
@@ -213,6 +218,14 @@ def _canonical_rel_path(workspace: Workspace, raw_path: str) -> str:
     return resolved.relative_to(workspace.root).as_posix()
 
 
+def _format_new_file_as_diff(rel_path: str, content: str) -> str:
+    """Format a brand-new file as a unified diff preview for user confirmation."""
+    lines = content.replace("\r\n", "\n").splitlines()
+    header = f"--- /dev/null\n+++ b/{rel_path}\n@@ -0,0 +1,{len(lines)} @@"
+    body = "\n".join(f"+{line}" for line in lines)
+    return f"{header}\n{body}\n" if body else f"{header}\n"
+
+
 def build_default_tool_registry(
     workspace: Workspace,
     preview_and_confirm: Callable[[str], bool] | None = None,
@@ -222,7 +235,7 @@ def build_default_tool_registry(
     state: ToolSessionState | None = None,
     on_test_result: Callable[[TestRunResult], None] | None = None,
 ) -> ToolRegistry:
-    """Register workspace tools (read_file, apply_diff, and optionally run_tests).
+    """Register workspace tools (list_files, read_file, read_lines, search_text, write_file, apply_diff, and run_tests).
 
     `auto_approve` and `protect_tests` accept either bools or zero-arg callables
     so they can be toggled live during an interactive session.
@@ -239,9 +252,35 @@ def build_default_tool_registry(
         return protect_tests() if callable(protect_tests) else bool(protect_tests)
 
     @registry.register(
+        name="list_files",
+        description=(
+            "List non-excluded files inside the workspace (or an optional subdirectory). "
+            "Excludes secrets, Git data, dependencies, and generated files."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "subdir": {
+                    "type": "string",
+                    "description": "Optional workspace-relative subdirectory (leave empty for workspace root).",
+                }
+            },
+            "additionalProperties": False,
+        },
+    )
+    def _tool_list_files(args: dict[str, Any]) -> str:
+        raw_subdir = args.get("subdir")
+        if raw_subdir is not None and not isinstance(raw_subdir, str):
+            raise ValueError("Argument 'subdir' must be a string.")
+        files = workspace.list_files(subdir=raw_subdir)
+        if not files:
+            return "No files found."
+        return "\n".join(files)
+
+    @registry.register(
         name="read_file",
         description=(
-            "Read a UTF-8 text file inside the workspace. Returns the file with 1-based "
+            "Read an entire UTF-8 text file inside the workspace. Returns the file with 1-based "
             "reference line numbers (do not include line numbers when writing diffs)."
         ),
         parameters={
@@ -262,9 +301,183 @@ def build_default_tool_registry(
             raise ValueError("Argument 'path' must be a non-empty string.")
 
         rel_path = _canonical_rel_path(workspace, raw_path)
+        if is_secret_filename(Path(rel_path).name):
+            raise WorkspaceBoundaryError(f"Reading secret file '{rel_path}' is not allowed.")
         content = workspace.read_file(rel_path)
         read_file_hashes[rel_path] = compute_content_sha256(content)
         return f"File: {rel_path}\n{_format_numbered_file(content)}"
+
+    @registry.register(
+        name="read_lines",
+        description=(
+            "Read a 1-based inclusive range of lines from a file inside the workspace. "
+            "Prefer this over read_file when inspecting a specific function or section of a larger file."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Workspace-relative path to the file.",
+                },
+                "start_line": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "First line number to read (1-based, inclusive).",
+                },
+                "end_line": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Last line number to read (1-based, inclusive).",
+                },
+            },
+            "required": ["path", "start_line", "end_line"],
+            "additionalProperties": False,
+        },
+    )
+    def _tool_read_lines(args: dict[str, Any]) -> str:
+        raw_path = args.get("path")
+        start_line = args.get("start_line")
+        end_line = args.get("end_line")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise ValueError("Argument 'path' must be a non-empty string.")
+        if not isinstance(start_line, int) or isinstance(start_line, bool):
+            raise ValueError("Argument 'start_line' must be an integer >= 1.")
+        if not isinstance(end_line, int) or isinstance(end_line, bool):
+            raise ValueError("Argument 'end_line' must be an integer >= start_line.")
+
+        rel_path = _canonical_rel_path(workspace, raw_path)
+        if is_secret_filename(Path(rel_path).name):
+            raise WorkspaceBoundaryError(f"Reading secret file '{rel_path}' is not allowed.")
+
+        # Record full-file hash so apply_diff can verify freshness after a range read.
+        full_content = workspace.read_file(rel_path)
+        read_file_hashes[rel_path] = compute_content_sha256(full_content)
+
+        sliced, total_lines = workspace.read_lines(rel_path, start_line, end_line)
+        if not sliced:
+            return f"File: {rel_path} (no lines in range {start_line}-{end_line}; total lines: {total_lines})"
+
+        actual_start = sliced[0][0]
+        actual_end = sliced[-1][0]
+        formatted = "\n".join(f"{num:>4} | {text}" for num, text in sliced)
+        return (
+            f"File: {rel_path} (lines {actual_start}-{actual_end} of {total_lines})\n"
+            f"{formatted}"
+        )
+
+    @registry.register(
+        name="search_text",
+        description=(
+            "Search for text or a regex pattern across workspace source files. "
+            "Returns path, line number, and matching line for each hit. "
+            "Excludes secrets, Git data, dependencies, and generated files."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Text or regular expression to search for.",
+                },
+                "case_sensitive": {
+                    "type": "boolean",
+                    "description": "Match case exactly when true (default false).",
+                },
+                "is_regex": {
+                    "type": "boolean",
+                    "description": "Treat query as a regular expression when true (default false).",
+                },
+                "max_results": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "description": "Maximum number of matching lines to return (default 50).",
+                },
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    )
+    def _tool_search_text(args: dict[str, Any]) -> str:
+        query = args.get("query")
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("Argument 'query' must be a non-empty string.")
+        case_sensitive = bool(args.get("case_sensitive", False))
+        is_regex = bool(args.get("is_regex", False))
+        raw_max = args.get("max_results", DEFAULT_MAX_SEARCH_RESULTS)
+        if not isinstance(raw_max, int) or isinstance(raw_max, bool) or raw_max < 1:
+            raise ValueError("Argument 'max_results' must be a positive integer.")
+
+        result = search_workspace_text(
+            workspace=workspace,
+            query=query,
+            case_sensitive=case_sensitive,
+            is_regex=is_regex,
+            max_results=min(raw_max, 200),
+        )
+        return format_search_result(result)
+
+    @registry.register(
+        name="write_file",
+        description=(
+            "Create a brand-new UTF-8 file inside the workspace. "
+            "Only for creating new files; use apply_diff to edit existing files."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Workspace-relative path for the new file (for example, 'storage.py').",
+                },
+                "content": {
+                    "type": "string",
+                    "description": "Complete text content for the new file.",
+                },
+            },
+            "required": ["path", "content"],
+            "additionalProperties": False,
+        },
+    )
+    def _tool_write_file(args: dict[str, Any]) -> str:
+        raw_path = args.get("path")
+        content = args.get("content")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise ValueError("Argument 'path' must be a non-empty string.")
+        if not isinstance(content, str):
+            raise ValueError("Argument 'content' must be a string.")
+
+        resolved_target = workspace.resolve_path(raw_path)
+        rel_path = resolved_target.relative_to(workspace.root).as_posix()
+        if is_secret_filename(Path(rel_path).name):
+            raise WorkspaceBoundaryError(f"Creating secret file '{rel_path}' is not allowed.")
+
+        if (session_state.repair_lock or _is_protect_tests()) and is_test_file(rel_path):
+            reason = (
+                "during test repair"
+                if session_state.repair_lock
+                else "because test protection is enabled"
+            )
+            raise ValueError(
+                f"Creating test file '{rel_path}' is blocked {reason}."
+            )
+
+        if resolved_target.exists():
+            raise ValueError(
+                f"File '{rel_path}' already exists. Use read_file/read_lines and apply_diff to edit existing files."
+            )
+
+        if not _is_auto_approve() and preview_and_confirm is not None:
+            preview_diff = _format_new_file_as_diff(rel_path, content)
+            if not preview_and_confirm(preview_diff):
+                return f"Creation of '{rel_path}' declined by the user. Files were left untouched."
+
+        workspace.write_file(rel_path, content)
+        read_file_hashes[rel_path] = compute_content_sha256(content)
+        session_state.edited_in_turn = True
+        session_state.tests_run_since_last_edit = False
+        return f"Successfully created new file: {rel_path}"
 
     @registry.register(
         name="apply_diff",

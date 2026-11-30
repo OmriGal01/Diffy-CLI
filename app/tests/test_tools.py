@@ -13,8 +13,15 @@ def test_read_file_and_apply_diff_happy_path(tmp_path: Path) -> None:
     workspace.write_file("calc.py", "def add(a, b):\n    return a - b\n")
     registry = build_default_tool_registry(workspace, auto_approve=True)
 
-    assert registry.tool_names == ("read_file", "apply_diff")
-    assert len(registry.schemas()) == 2
+    assert registry.tool_names == (
+        "list_files",
+        "read_file",
+        "read_lines",
+        "search_text",
+        "write_file",
+        "apply_diff",
+    )
+    assert len(registry.schemas()) == 6
 
     read_res = registry.execute("read_file", json.dumps({"path": "calc.py"}))
     assert read_res.ok is True
@@ -203,3 +210,56 @@ def test_is_test_file_detection_and_repair_lock_blocks_test_edits(tmp_path: Path
     assert blocked.ok is False
     assert "blocked during test repair" in blocked.output
     assert "assert 2 == 2" in workspace.read_file("tests/test_calc.py")
+
+
+def test_list_files_read_lines_search_text_and_write_file_tools(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    workspace.write_file("analytics.py", "def total(xs):\n    return sum(xs)\n\ndef avg(xs):\n    return 0\n")
+    workspace.write_file(".env", "OPENROUTER_API_KEY=avg\n")
+
+    state = ToolSessionState()
+    registry = build_default_tool_registry(workspace, auto_approve=True, state=state)
+
+    listed = registry.execute("list_files", "{}")
+    assert listed.ok is True
+    assert listed.output == "analytics.py"
+
+    search = registry.execute("search_text", json.dumps({"query": "avg"}))
+    assert search.ok is True
+    assert "analytics.py:4: def avg(xs):" in search.output
+    assert ".env" not in search.output
+
+    # read_lines records the file hash so apply_diff works directly afterward.
+    sliced = registry.execute(
+        "read_lines",
+        json.dumps({"path": "analytics.py", "start_line": 4, "end_line": 5}),
+    )
+    assert sliced.ok is True
+    assert "lines 4-5 of 5" in sliced.output
+    assert "   4 | def avg(xs):" in sliced.output
+
+    diff_after_read_lines = (
+        "--- a/analytics.py\n"
+        "+++ b/analytics.py\n"
+        "@@ -4,2 +4,2 @@\n"
+        " def avg(xs):\n"
+        "-    return 0\n"
+        "+    return sum(xs) / len(xs) if xs else 0\n"
+    )
+    assert registry.execute("apply_diff", json.dumps({"diff": diff_after_read_lines})).ok is True
+
+    # write_file creates new files and refuses to overwrite existing ones.
+    created = registry.execute(
+        "write_file",
+        json.dumps({"path": "storage.py", "content": "def load():\n    return []\n"}),
+    )
+    assert created.ok is True
+    assert workspace.read_file("storage.py") == "def load():\n    return []\n"
+    assert state.edited_in_turn is True
+
+    overwrite_attempt = registry.execute(
+        "write_file",
+        json.dumps({"path": "storage.py", "content": "x = 1\n"}),
+    )
+    assert overwrite_attempt.ok is False
+    assert "already exists" in overwrite_attempt.output
