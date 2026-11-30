@@ -61,10 +61,12 @@ def test_load_settings_parses_context_caps_and_rejects_invalid(
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
     monkeypatch.setenv("DIFFY_MAX_CONTEXT_TOKENS", "6000")
     monkeypatch.setenv("DIFFY_MAX_TOOL_OUTPUT_CHARS", "4000")
+    monkeypatch.setenv("DIFFY_EXTRA_IGNORES", "data, *.log , tmp_exports")
 
     settings = load_settings(env_file=tmp_path / "nonexistent.env")
     assert settings.max_context_tokens == 6000
     assert settings.max_tool_output_chars == 4000
+    assert settings.extra_ignores == ("data", "*.log", "tmp_exports")
 
     monkeypatch.setenv("DIFFY_MAX_CONTEXT_TOKENS", "-10")
     with pytest.raises(ConfigError, match="DIFFY_MAX_CONTEXT_TOKENS"):

@@ -489,7 +489,7 @@ def cli(
 
     try:
         settings = load_settings()
-        target_workspace = Workspace(workspace)
+        target_workspace = Workspace(workspace, extra_ignores=settings.extra_ignores)
     except (ConfigError, FileNotFoundError, NotADirectoryError) as exc:
         console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(code=1) from exc
@@ -575,7 +575,7 @@ def compare(
 
     try:
         settings = load_settings()
-        source_workspace = Workspace(workspace)
+        source_workspace = Workspace(workspace, extra_ignores=settings.extra_ignores)
     except (ConfigError, FileNotFoundError, NotADirectoryError) as exc:
         console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(code=1) from exc

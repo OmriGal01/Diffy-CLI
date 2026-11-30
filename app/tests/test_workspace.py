@@ -30,10 +30,47 @@ def test_write_read_and_list_files(tmp_path: Path) -> None:
 def test_list_files_skips_ignored_directories(tmp_path: Path) -> None:
     workspace = Workspace(tmp_path)
     workspace.write_file("app.py", "print('hi')\n")
+    workspace.write_file("src/utils.py", "x = 1\n")
     workspace.write_file("__pycache__/app.cpython-312.pyc", "binary")
     workspace.write_file(".git/HEAD", "ref: refs/heads/main\n")
+    workspace.write_file(".env", "OPENROUTER_API_KEY=secret\n")
+    workspace.write_file("secrets.json", '{"token": "nope"}\n')
+    workspace.write_file("node_modules/pkg/index.js", "module.exports = {}\n")
+    workspace.write_file(".venv/lib/mod.py", "y = 2\n")
+    workspace.write_file("dist/bundle.pyc", "compiled")
 
-    assert workspace.list_files() == ["app.py"]
+    assert workspace.list_files() == ["app.py", "src/utils.py"]
+    assert workspace.list_files("src") == ["src/utils.py"]
+
+
+def test_workspace_extra_ignores_hides_custom_dirs_and_patterns(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path, extra_ignores=("data", "*.log"))
+    workspace.write_file("expenses.py", "x = 1\n")
+    workspace.write_file("data/sample.json", "{}\n")
+    workspace.write_file("debug.log", "trace\n")
+
+    assert workspace.list_files() == ["expenses.py"]
+    assert workspace.is_excluded("data/sample.json") is True
+    assert workspace.is_excluded("debug.log") is True
+    assert workspace.is_excluded("expenses.py") is False
+
+
+def test_read_lines_returns_inclusive_numbered_slice(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    workspace.write_file("sample.py", "line1\nline2\nline3\nline4\n")
+
+    sliced, total = workspace.read_lines("sample.py", 2, 3)
+    assert total == 4
+    assert sliced == [(2, "line2"), (3, "line3")]
+
+    clamped, total2 = workspace.read_lines("sample.py", 3, 99)
+    assert total2 == 4
+    assert clamped == [(3, "line3"), (4, "line4")]
+
+    with pytest.raises(ValueError):
+        workspace.read_lines("sample.py", 0, 2)
+    with pytest.raises(ValueError):
+        workspace.read_lines("sample.py", 4, 2)
 
 
 def test_path_traversal_is_blocked(tmp_path: Path) -> None:

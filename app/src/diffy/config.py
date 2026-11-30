@@ -47,6 +47,7 @@ class Settings:
     test_command: str = DEFAULT_TEST_COMMAND
     test_timeout_seconds: float = DEFAULT_TEST_TIMEOUT_SECONDS
     sandbox_image: str = DEFAULT_SANDBOX_IMAGE
+    extra_ignores: tuple[str, ...] = ()
 
 
 def _parse_positive_int(env_name: str, default: int) -> int:
@@ -111,6 +112,10 @@ def load_settings(env_file: Path | None = None) -> Settings:
     sandbox_image = (
         os.getenv("DIFFY_SANDBOX_IMAGE", DEFAULT_SANDBOX_IMAGE).strip() or DEFAULT_SANDBOX_IMAGE
     )
+    raw_extra_ignores = os.getenv("DIFFY_EXTRA_IGNORES", "").strip()
+    extra_ignores = tuple(
+        item.strip() for item in raw_extra_ignores.split(",") if item.strip()
+    )
 
     return Settings(
         openrouter_api_key=api_key,
@@ -122,4 +127,5 @@ def load_settings(env_file: Path | None = None) -> Settings:
         test_command=test_command,
         test_timeout_seconds=test_timeout_seconds,
         sandbox_image=sandbox_image,
+        extra_ignores=extra_ignores,
     )
