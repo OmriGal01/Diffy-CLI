@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-import json
 import sys
-import os
-from typing import List, Dict, Union, Any
+from typing import List, Dict, Union
+
+import analytics
+import storage
+
 
 class ExpenseTracker:
     def __init__(self, file_path: str):
@@ -11,16 +13,10 @@ class ExpenseTracker:
         self.load_expenses()
 
     def load_expenses(self) -> None:
-        if os.path.exists(self.file_path):
-            try:
-                with open(self.file_path, 'r') as f:
-                    self.expenses = json.load(f)
-            except (json.JSONDecodeError, IOError):
-                self.expenses = []
+        self.expenses = storage.load_expenses(self.file_path)
 
     def save_expenses(self) -> None:
-        with open(self.file_path, 'w') as f:
-            json.dump(self.expenses, f, indent=2)
+        storage.save_expenses(self.file_path, self.expenses)
 
     def add_expense(self, amount: float, category: str, description: str) -> None:
         self.expenses.append({
@@ -31,20 +27,13 @@ class ExpenseTracker:
         self.save_expenses()
 
     def calculate_total(self) -> float:
-        return round(sum(expense['amount'] for expense in self.expenses), 2)
+        return analytics.calculate_total(self.expenses)
 
     def calculate_min(self) -> float:
-        if not self.expenses:
-            return 0.0
-        return round(min(expense['amount'] for expense in self.expenses), 2)
+        return analytics.calculate_min(self.expenses)
 
     def calculate_by_category(self) -> Dict[str, float]:
-        categories: Dict[str, float] = {}
-        for expense in self.expenses:
-            category = expense['category']
-            amount = expense['amount']
-            categories[category] = categories.get(category, 0) + amount
-        return {k: round(v, 2) for k, v in sorted(categories.items())}
+        return analytics.calculate_by_category(self.expenses)
 
 
 def main() -> None:
