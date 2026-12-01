@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
@@ -73,6 +74,8 @@ def _l2_normalize_rows(matrix: np.ndarray) -> np.ndarray:
 
 def _default_fastembed_factory(model_name: str, cache_dir: Path) -> Any:
     """Instantiate FastEmbed's TextEmbedding lazily so unit tests avoid importing ONNX runtime."""
+    # Silence noisy Windows symlink warnings from huggingface_hub during first-time downloads.
+    os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
     from fastembed import TextEmbedding
 
     cache_dir.mkdir(parents=True, exist_ok=True)

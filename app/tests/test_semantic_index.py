@@ -22,7 +22,8 @@ class KeywordFakeEmbedder:
     """Deterministic bag-of-concepts fake embedder for fast offline unit tests."""
 
     _CONCEPTS: tuple[tuple[str, ...], ...] = (
-        ("json", "load", "corrupt", "missing", "disk", "storage", "file"),
+        ("json", "load", "disk", "storage", "file"),
+        ("corrupt", "missing", "recover", "unreadable", "jsondecodeerror", "ioerror"),
         ("save", "write", "dump", "persist"),
         ("average", "mean", "divide"),
         ("total", "sum"),

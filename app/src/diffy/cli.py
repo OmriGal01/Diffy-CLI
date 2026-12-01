@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+import os
 
 import typer
+from dotenv import load_dotenv
 from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
@@ -26,15 +28,27 @@ from diffy.commands import (
 )
 from diffy.config import (
     ConfigError,
+    DEFAULT_EMBEDDING_MODEL,
     DEFAULT_MAX_CONTEXT_TOKENS,
     DEFAULT_MAX_TOOL_OUTPUT_CHARS,
+    DEFAULT_MODEL_CACHE_DIR,
     load_settings,
 )
 from diffy.context import CompactionResult, ContextManager
 from diffy.diff_edit import DiffEditResult, apply_diff_request
 from diffy.llm import ModelResponse, OpenRouterClient, ToolCall
 from diffy.patching import render_diff_preview
-from diffy.semantic_index import FastEmbedder, SemanticCodeIndex
+from diffy.search_benchmark import (
+    DEFAULT_COMPARE_TOP_K,
+    DEFAULT_DEMO_LOOKUP_QUESTIONS,
+    print_search_comparison_report,
+    run_search_comparison,
+)
+from diffy.semantic_index import (
+    FastEmbedder,
+    SemanticCodeIndex,
+    format_semantic_search_result,
+)
 from diffy.test_runner import DockerTestRunner, TestRunResult
 from diffy.tools import (
     ToolExecutionResult,
@@ -644,6 +658,101 @@ def compare(
         )
 
     console.print(build_benchmark_table(rows, model=selected_model))
+
+
+@app.command("search-compare")
+def search_compare(
+    workspace: Path = typer.Option(
+        Path("."),
+        "--workspace",
+        "-w",
+        help="Target workspace to index and search (for example, '../demo').",
+    ),
+    embedding_model: str | None = typer.Option(
+        None,
+        "--embedding-model",
+        "-e",
+        help="Local FastEmbed model ID (defaults to DIFFY_EMBEDDING_MODEL).",
+    ),
+    query: str | None = typer.Option(
+        None,
+        "--query",
+        "-q",
+        help="Optional single semantic query to run after refreshing the index (skips the 4-question benchmark).",
+    ),
+    top_k: int = typer.Option(
+        DEFAULT_COMPARE_TOP_K,
+        "--top-k",
+        "-k",
+        min=1,
+        max=20,
+        help="Number of distinct functions or blocks to return per search.",
+    ),
+) -> None:
+    """Compare grep vs. local code embeddings on 4 lookup questions (no LLM / $0 API cost)."""
+    console = Console()
+    load_dotenv(override=False)
+
+    raw_extra_ignores = os.getenv("DIFFY_EXTRA_IGNORES", "").strip()
+    extra_ignores = tuple(
+        item.strip() for item in raw_extra_ignores.split(",") if item.strip()
+    )
+    selected_model = (
+        embedding_model
+        or os.getenv("DIFFY_EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL).strip()
+        or DEFAULT_EMBEDDING_MODEL
+    )
+    raw_cache_dir = os.getenv("DIFFY_MODEL_CACHE_DIR", "").strip()
+    model_cache_dir = (
+        Path(raw_cache_dir).expanduser() if raw_cache_dir else DEFAULT_MODEL_CACHE_DIR
+    )
+
+    try:
+        target_workspace = Workspace(workspace, extra_ignores=extra_ignores)
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    embedder = FastEmbedder(model_name=selected_model, cache_dir=model_cache_dir)
+    embedder.start_background_warmup(
+        on_status=lambda msg: console.print(f"[cyan]{escape(msg)}[/cyan]")
+    )
+    semantic_index = SemanticCodeIndex(workspace=target_workspace, embedder=embedder)
+
+    def _on_waiting(status_message: str) -> None:
+        console.print(
+            f"[cyan]Waiting for embedding model ({escape(status_message)})...[/cyan]"
+        )
+
+    if query is not None:
+        try:
+            result = semantic_index.search(query, top_k=top_k, on_waiting=_on_waiting)
+        except Exception as exc:
+            console.print(f"[red]Semantic search failed:[/red] {escape(str(exc))}")
+            raise typer.Exit(code=1) from exc
+
+        stats = result.refresh_stats
+        console.print(
+            f"[dim]Index refreshed: {stats.total_files} file(s), {stats.total_chunks} chunk(s) "
+            f"(+{stats.added_files} added, ~{stats.updated_files} updated, "
+            f"-{stats.removed_files} removed, {stats.unchanged_files} cached)[/dim]"
+        )
+        console.print(escape(format_semantic_search_result(result)))
+        return
+
+    try:
+        report = run_search_comparison(
+            workspace=target_workspace,
+            semantic_index=semantic_index,
+            questions=DEFAULT_DEMO_LOOKUP_QUESTIONS,
+            top_k=top_k,
+            on_waiting=_on_waiting,
+        )
+    except Exception as exc:
+        console.print(f"[red]Search comparison failed:[/red] {escape(str(exc))}")
+        raise typer.Exit(code=1) from exc
+
+    print_search_comparison_report(console, report)
 
 
 def main() -> None:
