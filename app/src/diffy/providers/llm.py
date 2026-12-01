@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from openai import OpenAI
 
@@ -63,6 +63,27 @@ class ModelResponse:
     tool_calls: tuple[ToolCall, ...] = ()
     finish_reason: str | None = None
     reasoning_tokens: int | None = None
+
+
+class ChatClient(Protocol):
+    """Minimal LLM client interface for single-turn chat completions."""
+
+    def chat(
+        self,
+        messages: list[dict[str, Any]],
+        model: str | None = None,
+    ) -> ModelResponse: ...
+
+
+class ToolChatClient(Protocol):
+    """LLM client interface supporting native OpenRouter tool calling."""
+
+    def chat(
+        self,
+        messages: list[dict[str, Any]],
+        model: str | None = None,
+        tools: list[dict[str, Any]] | None = None,
+    ) -> ModelResponse: ...
 
 
 def _extract_reasoning_tokens(usage: Any) -> int | None:

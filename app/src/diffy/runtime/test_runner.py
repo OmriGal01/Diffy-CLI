@@ -14,7 +14,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Protocol
 
 from diffy.workspace import Workspace
 
@@ -31,7 +31,20 @@ _SUMMARY_COUNT_PATTERN = re.compile(
 )
 _FAILED_LINE_PATTERN = re.compile(r"^(?:FAILED|ERROR)\s+([^\s]+)(?:\s+-\s+(.*))?$")
 _FAILURE_SECTION_HEADER = re.compile(r"^_{3,}\s+([^\s]+)\s+_{3,}$")
-_SECRET_FILENAME_PREFIXES = (".env",)
+
+
+class TestRunnerProtocol(Protocol):
+    """Minimal interface expected from an isolated test runner."""
+
+    __test__ = False
+
+    def run(
+        self,
+        workspace: Workspace,
+        extra_files: dict[str, str] | None = None,
+        on_waiting: Callable[[str], None] | None = None,
+        test_command: str | None = None,
+    ) -> TestRunResult: ...
 
 
 @dataclass(frozen=True)
@@ -200,32 +213,6 @@ def format_test_result_for_model(result: TestRunResult) -> str:
         lines.append(result.raw_output.strip())
 
     return "\n".join(lines)
-
-
-def _is_secret_file(rel_path: str) -> bool:
-    """Guard against accidentally staging .env files into the test container."""
-    name = Path(rel_path).name.lower()
-    return any(name == prefix or name.startswith(f"{prefix}.") for prefix in _SECRET_FILENAME_PREFIXES)
-
-
-def _stage_workspace_copy(
-    workspace: Workspace,
-    destination: Path,
-    extra_files: dict[str, str] | None = None,
-) -> None:
-    """Copy workspace files (excluding secrets) into a fresh disposable host temp folder."""
-    for rel_path in workspace.list_files():
-        if _is_secret_file(rel_path):
-            continue
-        target = destination / rel_path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(workspace.read_file(rel_path), encoding="utf-8")
-
-    if extra_files:
-        for rel_path, content in extra_files.items():
-            target = destination / rel_path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
 
 
 def _default_launch_docker_desktop() -> bool:
@@ -550,7 +537,7 @@ class DockerTestRunner:
 
         with tempfile.TemporaryDirectory(prefix="diffy-sandbox-") as temp_dir_str:
             staged_dir = Path(temp_dir_str)
-            _stage_workspace_copy(workspace, staged_dir, extra_files=extra_files)
+            workspace.copy_clean_to(staged_dir, extra_files=extra_files)
             docker_cmd = self.build_docker_run_command(
                 staged_dir,
                 container_name,

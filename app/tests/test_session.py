@@ -1,4 +1,4 @@
-"""Unit tests for diffy.ui.cli interactive session and slash commands."""
+"""Unit tests for diffy.ui.session interactive REPL and slash commands."""
 
 import json
 from pathlib import Path

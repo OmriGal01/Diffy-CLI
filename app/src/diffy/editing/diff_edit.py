@@ -15,8 +15,8 @@ from diffy.editing.patching import (
     check_unified_diff,
     compute_content_sha256,
 )
-from diffy.editing.whole_file import ChatClient
-from diffy.workspace import Workspace, WorkspaceBoundaryError
+from diffy.providers.llm import ChatClient
+from diffy.workspace import Workspace, WorkspaceBoundaryError, format_numbered_lines
 
 DIFF_EDIT_SYSTEM_PROMPT = """You are Diffy, a Python coding assistant editing an existing file inside a workspace.
 Return ONLY a valid Git unified diff for the requested change.
@@ -77,19 +77,13 @@ def extract_unified_diff(raw_text: str) -> str:
     return cleaned
 
 
-def _format_numbered_lines(content: str) -> str:
-    """Prefix each line with its 1-based line number so models produce accurate hunk headers."""
-    lines = content.replace("\r\n", "\n").splitlines()
-    return "\n".join(f"{line_number:>4} | {line}" for line_number, line in enumerate(lines, start=1))
-
-
 def build_diff_messages(
     user_request: str,
     existing_filename: str,
     existing_content: str,
 ) -> list[dict[str, Any]]:
     """Build system and user messages requesting a unified diff for an existing file."""
-    numbered_content = _format_numbered_lines(existing_content)
+    numbered_content = format_numbered_lines(existing_content)
     user_content = (
         f"File: {existing_filename} (with 1-based reference line numbers)\n"
         f"```\n{numbered_content}\n```\n\n"

@@ -4,14 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 
-from diffy.providers.llm import ModelResponse, ToolCall
+from diffy.providers.llm import ToolCall, ToolChatClient
 from diffy.providers.tracing import TracingManager
 from diffy.runtime.context import CompactionResult, ContextManager
-from diffy.runtime.test_runner import TestRunResult, format_test_result_for_model
-from diffy.runtime.tools import (
+from diffy.runtime.test_runner import (
     TestRunnerProtocol,
+    TestRunResult,
+    format_test_result_for_model,
+)
+from diffy.runtime.tools import (
     ToolExecutionResult,
     ToolRegistry,
     ToolSessionState,
@@ -48,17 +51,6 @@ Rules:
 - Never attempt to read or modify files outside the workspace.
 - Once the requested change is complete and verified (or if a patch was declined), stop calling tools and give a brief, clear summary to the developer.
 """
-
-
-class ToolChatClient(Protocol):
-    """Minimal LLM client interface supporting native OpenRouter tool calls."""
-
-    def chat(
-        self,
-        messages: list[dict[str, Any]],
-        model: str | None = None,
-        tools: list[dict[str, Any]] | None = None,
-    ) -> ModelResponse: ...
 
 
 @dataclass(frozen=True)

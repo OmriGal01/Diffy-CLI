@@ -22,6 +22,7 @@ from diffy.editing.whole_file import (
 from diffy.providers.llm import (
     ModelResponse,
     ToolCall,
+    ToolChatClient,
     normalize_reasoning_effort,
 )
 from diffy.providers.models import ModelCatalog, classify_model_api_error
@@ -31,7 +32,6 @@ from diffy.runtime.agent import (
     AGENT_SYSTEM_PROMPT,
     DEFAULT_MAX_MODEL_CALLS,
     AgentRunResult,
-    ToolChatClient,
     run_agent_turn,
 )
 from diffy.runtime.context import CompactionResult, ContextManager

@@ -88,6 +88,12 @@ def compute_content_sha256(content: str) -> str:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
+def format_numbered_lines(content: str) -> str:
+    """Prefix each line with its 1-based line number so models produce accurate hunk headers."""
+    lines = content.replace("\r\n", "\n").splitlines()
+    return "\n".join(f"{line_number:>4} | {line}" for line_number, line in enumerate(lines, start=1))
+
+
 def is_excluded_relative_path(relative_path: Path | str) -> bool:
     """Central exclusion policy hiding secrets, Git internals, dependencies, and generated files."""
     path = Path(relative_path)
@@ -238,3 +244,27 @@ class Workspace:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         return target
+
+    def copy_clean_to(
+        self,
+        destination: Path,
+        *,
+        extra_files: dict[str, str] | None = None,
+        extra_ignores: tuple[str, ...] = (),
+    ) -> Workspace:
+        """Copy non-excluded, non-secret workspace files into `destination` and return a Workspace."""
+        destination.mkdir(parents=True, exist_ok=True)
+        for rel_path in self.list_files():
+            if is_secret_filename(Path(rel_path).name):
+                continue
+            target = destination / rel_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(self.read_file(rel_path), encoding="utf-8")
+
+        if extra_files:
+            for rel_path, content in extra_files.items():
+                target = destination / rel_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+
+        return Workspace(destination, extra_ignores=extra_ignores or self.extra_ignores)

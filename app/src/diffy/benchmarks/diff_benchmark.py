@@ -11,10 +11,10 @@ from rich.table import Table
 
 from diffy.editing.diff_edit import apply_diff_request
 from diffy.editing.whole_file import (
-    ChatClient,
     WholeFileParseError,
     apply_whole_file_request,
 )
+from diffy.providers.llm import ChatClient
 from diffy.workspace import Workspace, WorkspaceBoundaryError
 
 
@@ -31,15 +31,6 @@ class BenchmarkRow:
     cost_usd: float | None
     attempts: int
     notes: str = ""
-
-
-def _copy_workspace_files(source: Workspace, destination: Path) -> Workspace:
-    """Copy all workspace files into a fresh directory for an isolated comparison run."""
-    destination.mkdir(parents=True, exist_ok=True)
-    copied_workspace = Workspace(destination)
-    for rel_path in source.list_files():
-        copied_workspace.write_file(rel_path, source.read_file(rel_path))
-    return copied_workspace
 
 
 def _run_test_command(
@@ -81,8 +72,8 @@ def run_whole_file_vs_diff_benchmark(
     """Compare whole-file vs. diff edits on identical clean copies of the workspace."""
     with tempfile.TemporaryDirectory(prefix="diffy-bench-") as temp_root_str:
         temp_root = Path(temp_root_str)
-        whole_file_workspace = _copy_workspace_files(source_workspace, temp_root / "whole_file")
-        diff_workspace = _copy_workspace_files(source_workspace, temp_root / "diff")
+        whole_file_workspace = source_workspace.copy_clean_to(temp_root / "whole_file")
+        diff_workspace = source_workspace.copy_clean_to(temp_root / "diff")
 
         # 1. Whole-file run
         whole_file_row = _run_whole_file_trial(

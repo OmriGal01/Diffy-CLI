@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 from diffy.editing.patching import (
     PatchApplyError,
@@ -27,21 +27,19 @@ from diffy.retrieval.semantic_index import (
     SemanticCodeIndex,
     format_semantic_search_result,
 )
-from diffy.runtime.test_runner import TestRunResult, format_test_result_for_model
-from diffy.workspace import Workspace, WorkspaceBoundaryError, is_secret_filename
+from diffy.runtime.test_runner import (
+    TestRunnerProtocol,
+    TestRunResult,
+    format_test_result_for_model,
+)
+from diffy.workspace import (
+    Workspace,
+    WorkspaceBoundaryError,
+    format_numbered_lines,
+    is_secret_filename,
+)
 
 ToolHandler = Callable[[dict[str, Any]], str]
-
-
-class TestRunnerProtocol(Protocol):
-    """Minimal interface expected from a test runner (simplifies mocking in tests)."""
-
-    def run(
-        self,
-        workspace: Workspace,
-        extra_files: dict[str, str] | None = None,
-        on_waiting: Callable[[str], None] | None = None,
-    ) -> TestRunResult: ...
 
 
 @dataclass
@@ -211,12 +209,6 @@ def _format_failure_context(workspace: Workspace, error_message: str, radius: in
     return f"{error_message}\n\nActual lines {start}-{end} of {rel_path}:\n{snippet}"
 
 
-def _format_numbered_file(content: str) -> str:
-    """Format file content with 1-based reference line numbers for accurate diff creation."""
-    lines = content.replace("\r\n", "\n").splitlines()
-    return "\n".join(f"{line_number:>4} | {line}" for line_number, line in enumerate(lines, start=1))
-
-
 def _canonical_rel_path(workspace: Workspace, raw_path: str) -> str:
     """Normalize a workspace-relative path to POSIX format after boundary validation."""
     resolved = workspace.resolve_path(raw_path)
@@ -323,7 +315,7 @@ def build_default_tool_registry(
             raise WorkspaceBoundaryError(f"Reading secret file '{rel_path}' is not allowed.")
         content = workspace.read_file(rel_path)
         read_file_hashes[rel_path] = compute_content_sha256(content)
-        return f"File: {rel_path}\n{_format_numbered_file(content)}"
+        return f"File: {rel_path}\n{format_numbered_lines(content)}"
 
     @registry.register(
         name="read_lines",

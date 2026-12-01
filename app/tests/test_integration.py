@@ -17,7 +17,7 @@ from typer.testing import CliRunner
 
 from diffy.providers.llm import ToolCall
 from diffy.retrieval.semantic_index import SemanticCodeIndex
-from diffy.runtime.test_runner import TestFailure, TestRunResult, parse_pytest_output
+from diffy.runtime.test_runner import TestRunResult, parse_pytest_output
 from diffy.ui.cli import app as typer_app
 from diffy.ui.session import ChatSession
 from diffy.workspace import Workspace

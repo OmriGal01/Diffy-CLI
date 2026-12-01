@@ -12,35 +12,23 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
 
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from diffy.providers.llm import ToolChatClient
 from diffy.providers.models import classify_model_api_error
 from diffy.providers.tracing import TracingManager
 from diffy.retrieval.semantic_index import EmbedderProtocol, SemanticCodeIndex
-from diffy.runtime.agent import AGENT_SYSTEM_PROMPT, AgentRunResult, ToolChatClient, run_agent_turn
+from diffy.runtime.agent import AGENT_SYSTEM_PROMPT, AgentRunResult, run_agent_turn
 from diffy.runtime.context import ContextManager
-from diffy.runtime.test_runner import TestRunResult
+from diffy.runtime.test_runner import TestRunnerProtocol, TestRunResult
 from diffy.runtime.tools import ToolSessionState, build_default_tool_registry
 from diffy.workspace import Workspace
 
 DEFAULT_MODEL_COMPARE_MAX_CALLS = 12
 _SAFE_SLUG_PATTERN = re.compile(r"[^a-zA-Z0-9._-]+")
-
-
-class BenchmarkTestRunner(Protocol):
-    """Test runner interface supporting visible and staged hidden-test runs in the same sandbox."""
-
-    def run(
-        self,
-        workspace: Workspace,
-        extra_files: dict[str, str] | None = None,
-        on_waiting: Callable[[str], None] | None = None,
-        test_command: str | None = None,
-    ) -> TestRunResult: ...
 
 
 @dataclass(frozen=True)
@@ -202,15 +190,6 @@ def _extract_git_revision_workspace(
         archive.extractall(path=destination, filter="data")
 
 
-def _copy_clean_workspace(source_workspace: Workspace, destination: Path) -> None:
-    """Copy clean text files from `source_workspace` into a fresh directory."""
-    destination.mkdir(parents=True, exist_ok=True)
-    for rel_path in source_workspace.list_files():
-        target = destination / rel_path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(source_workspace.read_file(rel_path), encoding="utf-8")
-
-
 def prepare_clean_workspace_copy(
     source_workspace: Workspace,
     destination: Path,
@@ -220,15 +199,14 @@ def prepare_clean_workspace_copy(
     """Populate `destination` with a clean baseline copy (from Git or the live workspace)."""
     if git_revision:
         _extract_git_revision_workspace(source_workspace.root, git_revision, destination)
-    else:
-        _copy_clean_workspace(source_workspace, destination)
-    return Workspace(destination, extra_ignores=extra_ignores)
+        return Workspace(destination, extra_ignores=extra_ignores)
+    return source_workspace.copy_clean_to(destination, extra_ignores=extra_ignores)
 
 
 def _evaluate_hidden_acceptance_test(
     workspace: Workspace,
     acceptance_test_path: Path,
-    test_runner: BenchmarkTestRunner,
+    test_runner: TestRunnerProtocol,
     on_waiting: Callable[[str], None] | None = None,
 ) -> TestRunResult:
     """Stage the external acceptance test strictly inside the disposable Docker copy and run it."""
@@ -250,7 +228,7 @@ def run_model_comparison(
     llm: ToolChatClient,
     models: list[str],
     task: ModelBenchmarkTask,
-    test_runner: BenchmarkTestRunner,
+    test_runner: TestRunnerProtocol,
     max_model_calls: int = DEFAULT_MODEL_COMPARE_MAX_CALLS,
     embedder: EmbedderProtocol | None = None,
     tracer: TracingManager | None = None,
@@ -450,7 +428,7 @@ def _format_test_cell(result: TestRunResult | None, *, not_configured_label: str
     return f"[red]FAIL ({result.passed}p/{result.failed}f/{result.errors}e)[/red]"
 
 
-def _format_notes_cell(row: ModelBenchmarkRow, max_model_calls: int) -> str:
+def _format_notes_cell(row: ModelBenchmarkRow) -> str:
     """Summarize stop reason, API errors, or acceptance failure reasons concisely."""
     notes: list[str] = []
     if row.error_message:
@@ -507,7 +485,7 @@ def build_model_comparison_table(report: ModelComparisonReport) -> Table:
             elapsed_text,
             tokens_text,
             cost_text,
-            _format_notes_cell(row, report.max_model_calls),
+            _format_notes_cell(row),
         )
 
     return table

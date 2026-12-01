@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Annotated, Any, Protocol
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 
-from diffy.providers.llm import ModelResponse
+from diffy.providers.llm import ChatClient, ModelResponse
 from diffy.workspace import Workspace
 
 WHOLE_FILE_SYSTEM_PROMPT = """You are Diffy, a Python coding assistant working inside a single workspace folder.
@@ -21,16 +21,6 @@ Respond with ONLY a valid JSON object (no markdown fences, no extra prose) conta
 """
 
 _FENCED_BLOCK_PATTERN = re.compile(r"^```(?:json)?\s*\n(.*?)\n```\s*$", re.DOTALL)
-
-
-class ChatClient(Protocol):
-    """Minimal interface expected from an LLM client (makes testing easy)."""
-
-    def chat(
-        self,
-        messages: list[dict[str, Any]],
-        model: str | None = None,
-    ) -> ModelResponse: ...
 
 
 class WholeFileParseError(ValueError):
