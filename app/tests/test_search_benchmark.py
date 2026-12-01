@@ -1,4 +1,4 @@
-"""Unit tests for diffy.search_benchmark (offline, zero model downloads)."""
+"""Unit tests for diffy.benchmarks.search_benchmark (offline, zero model downloads)."""
 
 from __future__ import annotations
 
@@ -7,9 +7,9 @@ from pathlib import Path
 
 from rich.console import Console
 
-from diffy.search_benchmark import (
-    DEFAULT_DEMO_LOOKUP_QUESTIONS,
+from diffy.benchmarks.search_benchmark import (
     LookupQuestion,
+    load_lookup_questions,
     print_search_comparison_report,
     run_search_comparison,
 )
@@ -19,18 +19,21 @@ from tests.test_semantic_index import KeywordFakeEmbedder
 
 
 def test_run_search_comparison_on_demo_workspace_with_fake_embedder(tmp_path: Path) -> None:
-    demo_src = Path(__file__).resolve().parents[2] / "demo"
+    repo_root = Path(__file__).resolve().parents[2]
+    demo_src = repo_root / "demo"
+    questions_path = repo_root / "evals" / "demo_lookup_questions.json"
     demo_copy = tmp_path / "demo"
     shutil.copytree(demo_src, demo_copy)
 
     workspace = Workspace(demo_copy)
     embedder = KeywordFakeEmbedder()
     index = SemanticCodeIndex(workspace=workspace, embedder=embedder)
+    questions = load_lookup_questions(questions_path)
 
     report = run_search_comparison(
         workspace=workspace,
         semantic_index=index,
-        questions=DEFAULT_DEMO_LOOKUP_QUESTIONS,
+        questions=questions,
         top_k=3,
         preferred_grep_backend="python",
     )

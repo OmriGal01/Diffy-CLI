@@ -18,7 +18,16 @@ from diffy.agent import (
     ToolChatClient,
     run_agent_turn,
 )
-from diffy.benchmark import build_benchmark_table, run_whole_file_vs_diff_benchmark
+from diffy.benchmarks.diff_benchmark import (
+    build_benchmark_table,
+    run_whole_file_vs_diff_benchmark,
+)
+from diffy.benchmarks.search_benchmark import (
+    DEFAULT_COMPARE_TOP_K,
+    load_lookup_questions,
+    print_search_comparison_report,
+    run_search_comparison,
+)
 from diffy.commands import (
     VALID_MODES,
     CommandRegistry,
@@ -36,12 +45,6 @@ from diffy.diff_edit import DiffEditResult, apply_diff_request
 from diffy.llm import ModelResponse, OpenRouterClient, ToolCall
 from diffy.models import ModelCatalog, classify_model_api_error
 from diffy.patching import render_diff_preview
-from diffy.search_benchmark import (
-    DEFAULT_COMPARE_TOP_K,
-    DEFAULT_DEMO_LOOKUP_QUESTIONS,
-    print_search_comparison_report,
-    run_search_comparison,
-)
 from diffy.semantic_index import (
     FastEmbedder,
     SemanticCodeIndex,
@@ -745,6 +748,12 @@ def search_compare(
         "-w",
         help="Target workspace to index and search (for example, '../demo').",
     ),
+    questions_file: Path | None = typer.Option(
+        None,
+        "--questions",
+        "-f",
+        help="JSON file of pre-marked lookup questions (defaults to ../evals/demo_lookup_questions.json if present).",
+    ),
     embedding_model: str | None = typer.Option(
         None,
         "--embedding-model",
@@ -755,7 +764,7 @@ def search_compare(
         None,
         "--query",
         "-q",
-        help="Optional single semantic query to run after refreshing the index (skips the 4-question benchmark).",
+        help="Optional single semantic query to run after refreshing the index (skips the multi-question benchmark).",
     ),
     top_k: int = typer.Option(
         DEFAULT_COMPARE_TOP_K,
@@ -766,7 +775,7 @@ def search_compare(
         help="Number of distinct functions or blocks to return per search.",
     ),
 ) -> None:
-    """Compare grep vs. local code embeddings on 4 lookup questions (no LLM / $0 API cost)."""
+    """Compare grep vs. local code embeddings on pre-marked lookup questions (no LLM / $0 API cost)."""
     console = Console()
 
     try:
@@ -804,11 +813,23 @@ def search_compare(
         console.print(escape(format_semantic_search_result(result)))
         return
 
+    resolved_questions_path = questions_file
+    if resolved_questions_path is None:
+        default_evals_path = Path(__file__).resolve().parents[3] / "evals" / "demo_lookup_questions.json"
+        if default_evals_path.is_file():
+            resolved_questions_path = default_evals_path
+        else:
+            console.print(
+                "[red]Error:[/red] Pass --questions <path.json> with your lookup questions."
+            )
+            raise typer.Exit(code=1)
+
     try:
+        questions = load_lookup_questions(resolved_questions_path)
         report = run_search_comparison(
             workspace=target_workspace,
             semantic_index=semantic_index,
-            questions=DEFAULT_DEMO_LOOKUP_QUESTIONS,
+            questions=questions,
             top_k=top_k,
             on_waiting=_on_waiting,
         )

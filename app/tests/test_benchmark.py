@@ -1,4 +1,4 @@
-"""Unit tests for diffy.benchmark using a mocked LLM client."""
+"""Unit tests for diffy.benchmarks.diff_benchmark using a mocked LLM client."""
 
 import json
 import sys
@@ -7,7 +7,7 @@ from typing import Any
 
 from rich.console import Console
 
-from diffy.benchmark import build_benchmark_table, run_whole_file_vs_diff_benchmark
+from diffy.benchmarks.diff_benchmark import build_benchmark_table, run_whole_file_vs_diff_benchmark
 from diffy.llm import ModelResponse
 from diffy.workspace import Workspace
 

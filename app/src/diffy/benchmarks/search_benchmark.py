@@ -1,10 +1,12 @@
-"""Milestone 6 grep vs. local embeddings comparison benchmark."""
+"""Generic grep vs. local embeddings comparison benchmark (project-agnostic)."""
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from rich.console import Console
 from rich.markup import escape
@@ -31,40 +33,34 @@ class LookupQuestion:
     semantic_query: str
 
 
-DEFAULT_DEMO_LOOKUP_QUESTIONS: tuple[LookupQuestion, ...] = (
-    LookupQuestion(
-        question_id=1,
-        question_type="exact",
-        question="Where is calculate_by_category implemented?",
-        expected_targets=("analytics.py:calculate_by_category",),
-        grep_query="calculate_by_category",
-        semantic_query="calculate_by_category implementation",
-    ),
-    LookupQuestion(
-        question_id=2,
-        question_type="exact",
-        question="Where is save_expenses implemented?",
-        expected_targets=("storage.py:save_expenses",),
-        grep_query="save_expenses",
-        semantic_query="save_expenses implementation",
-    ),
-    LookupQuestion(
-        question_id=3,
-        question_type="plain_english",
-        question="Where does the app recover when the saved file is missing or unreadable?",
-        expected_targets=("storage.py:load_expenses",),
-        grep_query="recover",
-        semantic_query="recover when the saved data file is missing or unreadable",
-    ),
-    LookupQuestion(
-        question_id=4,
-        question_type="plain_english",
-        question="Where does the CLI validate that the expense amount is numeric?",
-        expected_targets=("expenses.py:main",),
-        grep_query="numeric",
-        semantic_query="CLI validate that the expense amount is numeric",
-    ),
-)
+def load_lookup_questions(path: Path | str) -> tuple[LookupQuestion, ...]:
+    """Load pre-marked lookup questions from an external JSON file."""
+    file_path = Path(path)
+    if not file_path.is_file():
+        raise FileNotFoundError(f"Lookup questions file not found: {file_path}")
+
+    raw_items = json.loads(file_path.read_text(encoding="utf-8"))
+    if not isinstance(raw_items, list) or not raw_items:
+        raise ValueError("Lookup questions JSON must be a non-empty list of question objects.")
+
+    questions: list[LookupQuestion] = []
+    for idx, item in enumerate(raw_items, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"Question entry #{idx} must be a JSON object.")
+        targets = item.get("expected_targets")
+        if not isinstance(targets, list) or not targets:
+            raise ValueError(f"Question entry #{idx} must include non-empty 'expected_targets'.")
+        questions.append(
+            LookupQuestion(
+                question_id=int(item.get("question_id", idx)),
+                question_type=str(item.get("question_type", "plain_english")),
+                question=str(item["question"]),
+                expected_targets=tuple(str(t) for t in targets),
+                grep_query=str(item["grep_query"]),
+                semantic_query=str(item["semantic_query"]),
+            )
+        )
+    return tuple(questions)
 
 
 @dataclass(frozen=True)
@@ -170,7 +166,7 @@ def _map_grep_hits_to_distinct_blocks(
 def run_search_comparison(
     workspace: Workspace,
     semantic_index: SemanticCodeIndex,
-    questions: Sequence[LookupQuestion] = DEFAULT_DEMO_LOOKUP_QUESTIONS,
+    questions: Sequence[LookupQuestion],
     *,
     top_k: int = DEFAULT_COMPARE_TOP_K,
     preferred_grep_backend: str | None = None,
@@ -179,6 +175,8 @@ def run_search_comparison(
     """Compare grep vs. local embeddings on the same lookup questions after indexing."""
     if top_k < 1:
         raise ValueError("top_k must be at least 1.")
+    if not questions:
+        raise ValueError("At least one lookup question is required.")
 
     # Build/load index and finish model warmup BEFORE timing lookups.
     ready, error = semantic_index.embedder.wait_until_ready(on_waiting=on_waiting)
