@@ -15,7 +15,7 @@
 ## Quick Start
 
 ```bash
-# Install dependencies and configure API keys (copy app/.env.example -> app/.env)
+# Install dependencies and configure API keys (copy .env.example -> .env)
 uv --directory app sync
 
 # Launch an interactive coding session on the demo workspace

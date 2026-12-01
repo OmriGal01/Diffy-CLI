@@ -33,10 +33,10 @@ Run commands from the repository root (the directory containing `app/`, `demo/`,
 uv --directory app sync
 
 # 2. Create your local .env file from the template (never committed)
-cp app/.env.example app/.env
+cp .env.example .env
 ```
 
-Edit `app/.env` and set your keys:
+Edit `.env` and set your keys:
 
 ```env
 OPENROUTER_API_KEY=sk-or-...
