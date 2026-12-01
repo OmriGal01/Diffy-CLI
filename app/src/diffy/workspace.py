@@ -26,6 +26,7 @@ IGNORED_DIRECTORY_NAMES: frozenset[str] = frozenset(
         ".eggs",
         ".idea",
         ".vscode",
+        ".diffy_cache",
     }
 )
 

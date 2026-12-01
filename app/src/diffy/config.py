@@ -25,6 +25,8 @@ DEFAULT_MAX_TOOL_OUTPUT_CHARS = 12_000
 DEFAULT_TEST_COMMAND = "python -m pytest -v --tb=short -o cache_dir=/tmp/pytest_cache"
 DEFAULT_TEST_TIMEOUT_SECONDS = 30.0
 DEFAULT_SANDBOX_IMAGE = "diffy-test-sandbox:latest"
+DEFAULT_EMBEDDING_MODEL = "ibm-granite/granite-embedding-small-english-r2"
+DEFAULT_MODEL_CACHE_DIR = Path.home() / ".cache" / "diffy" / "models"
 
 
 class ConfigError(RuntimeError):
@@ -48,6 +50,8 @@ class Settings:
     test_timeout_seconds: float = DEFAULT_TEST_TIMEOUT_SECONDS
     sandbox_image: str = DEFAULT_SANDBOX_IMAGE
     extra_ignores: tuple[str, ...] = ()
+    embedding_model: str = DEFAULT_EMBEDDING_MODEL
+    model_cache_dir: Path = DEFAULT_MODEL_CACHE_DIR
 
 
 def _parse_positive_int(env_name: str, default: int) -> int:
@@ -116,6 +120,14 @@ def load_settings(env_file: Path | None = None) -> Settings:
     extra_ignores = tuple(
         item.strip() for item in raw_extra_ignores.split(",") if item.strip()
     )
+    embedding_model = (
+        os.getenv("DIFFY_EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL).strip()
+        or DEFAULT_EMBEDDING_MODEL
+    )
+    raw_model_cache = os.getenv("DIFFY_MODEL_CACHE_DIR", "").strip()
+    model_cache_dir = (
+        Path(raw_model_cache).expanduser() if raw_model_cache else DEFAULT_MODEL_CACHE_DIR
+    )
 
     return Settings(
         openrouter_api_key=api_key,
@@ -128,4 +140,6 @@ def load_settings(env_file: Path | None = None) -> Settings:
         test_timeout_seconds=test_timeout_seconds,
         sandbox_image=sandbox_image,
         extra_ignores=extra_ignores,
+        embedding_model=embedding_model,
+        model_cache_dir=model_cache_dir,
     )

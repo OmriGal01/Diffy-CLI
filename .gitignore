@@ -1,4 +1,7 @@
-# My stuff
+# Local caching
+.diffy_cache/
+
+# Project
 assignment-spec.pdf
 
 # IDE

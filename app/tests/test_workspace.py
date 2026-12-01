@@ -38,6 +38,7 @@ def test_list_files_skips_ignored_directories(tmp_path: Path) -> None:
     workspace.write_file("node_modules/pkg/index.js", "module.exports = {}\n")
     workspace.write_file(".venv/lib/mod.py", "y = 2\n")
     workspace.write_file("dist/bundle.pyc", "compiled")
+    workspace.write_file(".diffy_cache/index_meta.json", "{}\n")
 
     assert workspace.list_files() == ["app.py", "src/utils.py"]
     assert workspace.list_files("src") == ["src/utils.py"]

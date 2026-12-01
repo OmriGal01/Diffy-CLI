@@ -270,6 +270,11 @@ def build_default_command_registry() -> CommandRegistry:
                 session.console.print(f"  - {file_path}")
         return True
 
+    @registry.register("reindex", "Refresh the local semantic code index (.diffy_cache)")
+    def _cmd_reindex(session: ChatSession, _argument: str) -> bool:
+        session.reindex_workspace()
+        return True
+
     @registry.register("context", "Show current conversation context size and token cap")
     def _cmd_context(session: ChatSession, _argument: str) -> bool:
         stats = session.context.stats()

@@ -22,6 +22,11 @@ from diffy.search import (
     format_search_result,
     search_workspace_text,
 )
+from diffy.semantic_index import (
+    DEFAULT_SEMANTIC_TOP_K,
+    SemanticCodeIndex,
+    format_semantic_search_result,
+)
 from diffy.test_runner import TestRunResult, format_test_result_for_model
 from diffy.workspace import Workspace, WorkspaceBoundaryError, is_secret_filename
 
@@ -234,8 +239,10 @@ def build_default_tool_registry(
     protect_tests: Callable[[], bool] | bool = False,
     state: ToolSessionState | None = None,
     on_test_result: Callable[[TestRunResult], None] | None = None,
+    semantic_index: SemanticCodeIndex | None = None,
+    on_embedder_waiting: Callable[[str], None] | None = None,
 ) -> ToolRegistry:
-    """Register workspace tools (list_files, read_file, read_lines, search_text, write_file, apply_diff, and run_tests).
+    """Register workspace tools (list_files, read_file, read_lines, search_text, write_file, apply_diff, semantic_search, and run_tests).
 
     `auto_approve` and `protect_tests` accept either bools or zero-arg callables
     so they can be toggled live during an interactive session.
@@ -250,6 +257,17 @@ def build_default_tool_registry(
 
     def _is_protect_tests() -> bool:
         return protect_tests() if callable(protect_tests) else bool(protect_tests)
+
+    def _maybe_refresh_semantic_index() -> None:
+        """Keep .diffy_cache updated right after edits when the embedder is already warm."""
+        if semantic_index is None or not semantic_index.embedder.is_ready:
+            return
+        try:
+            semantic_index.refresh()
+        except Exception:
+            # Never fail a completed edit if optional cache refresh hits an error;
+            # the next semantic_search call will retry refresh cleanly.
+            return
 
     @registry.register(
         name="list_files",
@@ -477,6 +495,7 @@ def build_default_tool_registry(
         read_file_hashes[rel_path] = compute_content_sha256(content)
         session_state.edited_in_turn = True
         session_state.tests_run_since_last_edit = False
+        _maybe_refresh_semantic_index()
         return f"Successfully created new file: {rel_path}"
 
     @registry.register(
@@ -566,8 +585,51 @@ def build_default_tool_registry(
 
         session_state.edited_in_turn = True
         session_state.tests_run_since_last_edit = False
+        _maybe_refresh_semantic_index()
 
         return f"Successfully applied diff to: {', '.join(canonical_targets)}"
+
+    if semantic_index is not None:
+
+        @registry.register(
+            name="semantic_search",
+            description=(
+                "Search workspace code by meaning using local embeddings. "
+                "Best for plain-English concepts or behavior descriptions when you do not know exact symbol names. "
+                "Returns file paths, 1-based line ranges, and symbol names so you can inspect matches with read_lines."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Plain-English description of the behavior or concept to find.",
+                    },
+                    "top_k": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20,
+                        "description": f"Maximum number of code blocks to return (default {DEFAULT_SEMANTIC_TOP_K}).",
+                    },
+                },
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+        )
+        def _tool_semantic_search(args: dict[str, Any]) -> str:
+            query = args.get("query")
+            if not isinstance(query, str) or not query.strip():
+                raise ValueError("Argument 'query' must be a non-empty string.")
+            raw_top_k = args.get("top_k", DEFAULT_SEMANTIC_TOP_K)
+            if not isinstance(raw_top_k, int) or isinstance(raw_top_k, bool) or raw_top_k < 1:
+                raise ValueError("Argument 'top_k' must be a positive integer.")
+
+            result = semantic_index.search(
+                query=query,
+                top_k=min(raw_top_k, 20),
+                on_waiting=on_embedder_waiting,
+            )
+            return format_semantic_search_result(result)
 
     if test_runner is not None:
 

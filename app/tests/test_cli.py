@@ -168,3 +168,28 @@ def test_chat_session_compact_context_and_clear_commands(tmp_path: Path) -> None
     output = console.export_text()
     assert "Compacted context:" in output
     assert "Conversation context cleared." in output
+
+
+def test_chat_session_reindex_command_and_embeddings_banner(tmp_path: Path) -> None:
+    from diffy.semantic_index import SemanticCodeIndex
+    from tests.test_semantic_index import KeywordFakeEmbedder
+
+    workspace = Workspace(tmp_path)
+    workspace.write_file("analytics.py", "def calculate_average(xs):\n    return 0.0\n")
+    semantic_index = SemanticCodeIndex(workspace=workspace, embedder=KeywordFakeEmbedder())
+    console = Console(record=True)
+
+    session = ChatSession(
+        workspace=workspace,
+        llm=FakeChatClient([]),
+        model=SUGGESTED_MODELS[0],
+        console=console,
+        semantic_index=semantic_index,
+    )
+    session.print_banner()
+    assert session.handle_command("/reindex") is True
+    assert "semantic_search" in session.tools.tool_names
+
+    output = console.export_text()
+    assert "fake/test-embedder" in output
+    assert "Semantic index ready: 1 file(s), 1 chunk(s)" in output

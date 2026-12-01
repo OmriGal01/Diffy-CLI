@@ -34,6 +34,7 @@ from diffy.context import CompactionResult, ContextManager
 from diffy.diff_edit import DiffEditResult, apply_diff_request
 from diffy.llm import ModelResponse, OpenRouterClient, ToolCall
 from diffy.patching import render_diff_preview
+from diffy.semantic_index import FastEmbedder, SemanticCodeIndex
 from diffy.test_runner import DockerTestRunner, TestRunResult
 from diffy.tools import (
     ToolExecutionResult,
@@ -161,6 +162,7 @@ class ChatSession:
         tracer: TracingManager | None = None,
         test_runner: DockerTestRunner | None = None,
         tool_state: ToolSessionState | None = None,
+        semantic_index: SemanticCodeIndex | None = None,
     ) -> None:
         self.workspace = workspace
         self.llm = llm
@@ -175,6 +177,7 @@ class ChatSession:
         self.tracer = tracer or TracingManager(respan_api_key=None)
         self.test_runner = test_runner
         self.tool_state = tool_state or ToolSessionState()
+        self.semantic_index = semantic_index
         self.context = context or ContextManager(
             system_prompt=AGENT_SYSTEM_PROMPT,
             max_context_tokens=DEFAULT_MAX_CONTEXT_TOKENS,
@@ -188,6 +191,8 @@ class ChatSession:
             protect_tests=lambda: self.protect_tests,
             state=self.tool_state,
             on_test_result=self._display_test_result,
+            semantic_index=self.semantic_index,
+            on_embedder_waiting=self._notify_embedder_waiting,
         )
 
     def print_banner(self) -> None:
@@ -201,6 +206,12 @@ class ChatSession:
                 f"(timeout={self.test_runner.timeout_seconds:.0f}s, "
                 f"status={escape(self.test_runner.status_message)})"
             )
+        embeddings_line = ""
+        if self.semantic_index is not None:
+            embeddings_line = (
+                f"\n[dim]Embeddings:[/dim]   {escape(self.semantic_index.embedder.model_name)} "
+                f"(status={escape(self.semantic_index.embedder.status_message)})"
+            )
         banner_body = (
             f"[bold cyan]Diffy[/bold cyan] v{__version__}\n"
             f"[dim]Workspace:[/dim]    {self.workspace.root}\n"
@@ -208,7 +219,8 @@ class ChatSession:
             f"[dim]Mode:[/dim]         {self.mode} "
             f"(limit={self.max_model_calls}, auto-approve={auto_state})\n"
             f"[dim]Respan trace:[/dim] {respan_state}"
-            f"{sandbox_line}\n"
+            f"{sandbox_line}"
+            f"{embeddings_line}\n"
             f"[dim]Commands:[/dim]     {self.registry.summary_list()}"
         )
         self.console.print(Panel.fit(banner_body, border_style="cyan"))
@@ -236,6 +248,32 @@ class ChatSession:
             self.console.print("[green]Docker Engine is ready.[/green]")
         elif error:
             self.console.print(f"[yellow]Docker sandbox unavailable:[/yellow] {escape(error)}")
+
+    def _notify_embedder_waiting(self, status_message: str) -> None:
+        """Inform the user if semantic_search has to wait for background model warmup."""
+        self.console.print(
+            f"[cyan]Waiting for embedding model to finish loading ({escape(status_message)})...[/cyan]"
+        )
+
+    def reindex_workspace(self) -> None:
+        """Refresh the cached semantic code index on demand via /reindex."""
+        if self.semantic_index is None:
+            self.console.print("[yellow]Semantic index is not configured for this session.[/yellow]")
+            return
+        try:
+            with self.console.status("[cyan]Refreshing semantic code index...[/cyan]"):
+                stats = self.semantic_index.refresh(on_waiting=self._notify_embedder_waiting)
+        except Exception as exc:
+            self.console.print(f"[red]Reindex failed:[/red] {escape(str(exc))}")
+            return
+
+        self.console.print(
+            f"[bold green]Semantic index ready:[/bold green] "
+            f"{stats.total_files} file(s), {stats.total_chunks} chunk(s) "
+            f"(+{stats.added_files} added, ~{stats.updated_files} updated, "
+            f"-{stats.removed_files} removed, {stats.unchanged_files} cached)"
+        )
+        self.console.print(f"[dim]Cache: {self.semantic_index.cache_dir}[/dim]")
 
     def _display_test_result(self, result: TestRunResult) -> None:
         """Print the structured test summary panel whenever tests run."""
@@ -512,6 +550,14 @@ def cli(
     test_runner.start_background_warmup(
         on_status=lambda msg: console.print(f"[cyan]{escape(msg)}[/cyan]")
     )
+    embedder = FastEmbedder(
+        model_name=settings.embedding_model,
+        cache_dir=settings.model_cache_dir,
+    )
+    embedder.start_background_warmup(
+        on_status=lambda msg: console.print(f"[cyan]{escape(msg)}[/cyan]")
+    )
+    semantic_index = SemanticCodeIndex(workspace=target_workspace, embedder=embedder)
 
     session = ChatSession(
         workspace=target_workspace,
@@ -524,6 +570,7 @@ def cli(
         context=context_manager,
         tracer=tracer,
         test_runner=test_runner,
+        semantic_index=semantic_index,
     )
     try:
         session.run()

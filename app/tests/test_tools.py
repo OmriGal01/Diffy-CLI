@@ -263,3 +263,55 @@ def test_list_files_read_lines_search_text_and_write_file_tools(tmp_path: Path) 
     )
     assert overwrite_attempt.ok is False
     assert "already exists" in overwrite_attempt.output
+
+
+def test_semantic_search_tool_and_post_edit_refresh(tmp_path: Path) -> None:
+    from diffy.semantic_index import SemanticCodeIndex
+    from tests.test_semantic_index import KeywordFakeEmbedder
+
+    workspace = Workspace(tmp_path)
+    workspace.write_file(
+        "storage.py",
+        "def load_expenses(path):\n    '''Recover empty list on corrupt json.'''\n    return []\n",
+    )
+    workspace.write_file(
+        "analytics.py",
+        "def calculate_total(xs):\n    '''Sum total amount.'''\n    return sum(xs)\n",
+    )
+
+    embedder = KeywordFakeEmbedder()
+    semantic_index = SemanticCodeIndex(workspace=workspace, embedder=embedder)
+    registry = build_default_tool_registry(
+        workspace,
+        auto_approve=True,
+        semantic_index=semantic_index,
+    )
+    assert "semantic_search" in registry.tool_names
+
+    hit = registry.execute(
+        "semantic_search",
+        json.dumps({"query": "missing or corrupt json file", "top_k": 2}),
+    )
+    assert hit.ok is True
+    assert "storage.py:1-3 (load_expenses)" in hit.output
+
+    # Edit storage.py via apply_diff -> warm semantic index refreshes updated line range automatically.
+    assert registry.execute("read_file", json.dumps({"path": "storage.py"})).ok is True
+    diff_text = (
+        "--- a/storage.py\n"
+        "+++ b/storage.py\n"
+        "@@ -1,3 +1,5 @@\n"
+        "+# Header line 1\n"
+        "+# Header line 2\n"
+        " def load_expenses(path):\n"
+        "     '''Recover empty list on corrupt json.'''\n"
+        "     return []\n"
+    )
+    assert registry.execute("apply_diff", json.dumps({"diff": diff_text})).ok is True
+
+    updated_hit = registry.execute(
+        "semantic_search",
+        json.dumps({"query": "corrupt json file", "top_k": 1}),
+    )
+    assert updated_hit.ok is True
+    assert "storage.py:3-5 (load_expenses)" in updated_hit.output
