@@ -7,10 +7,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from diffy.config import SUGGESTED_MODELS
-from diffy.llm import VALID_REASONING_EFFORTS
+from diffy.providers.llm import VALID_REASONING_EFFORTS
 
 if TYPE_CHECKING:
-    from diffy.cli import ChatSession
+    from diffy.ui.session import ChatSession
 
 COMMAND_PREFIX = "/"
 VALID_MODES: tuple[str, ...] = ("agent", "auto", "diff", "whole-file")

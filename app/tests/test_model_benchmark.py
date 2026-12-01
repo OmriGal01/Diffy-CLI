@@ -16,8 +16,8 @@ from diffy.benchmarks.model_benchmark import (
     prepare_clean_workspace_copy,
     run_model_comparison,
 )
-from diffy.llm import ModelResponse, ToolCall
-from diffy.test_runner import DockerTestRunner, TestFailure, TestRunResult
+from diffy.providers.llm import ModelResponse, ToolCall
+from diffy.runtime.test_runner import DockerTestRunner, TestFailure, TestRunResult
 from diffy.workspace import Workspace
 
 

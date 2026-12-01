@@ -9,8 +9,8 @@ from pathlib import Path
 
 from rich.table import Table
 
-from diffy.diff_edit import apply_diff_request
-from diffy.whole_file import (
+from diffy.editing.diff_edit import apply_diff_request
+from diffy.editing.whole_file import (
     ChatClient,
     WholeFileParseError,
     apply_whole_file_request,

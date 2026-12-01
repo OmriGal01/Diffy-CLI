@@ -1,9 +1,9 @@
-"""Unit tests for diffy.context (history, truncation, and LLM compaction)."""
+"""Unit tests for diffy.runtime.context (history, truncation, and LLM compaction)."""
 
 from typing import Any
 
-from diffy.context import ContextManager, truncate_tool_output
-from diffy.llm import ModelResponse, ToolCall
+from diffy.runtime.context import ContextManager, truncate_tool_output
+from diffy.providers.llm import ModelResponse, ToolCall
 
 
 class FakeCompactionClient:

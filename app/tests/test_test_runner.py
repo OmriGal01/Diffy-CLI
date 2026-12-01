@@ -1,4 +1,4 @@
-"""Unit tests for diffy.test_runner (100% mocked, no Docker daemon required)."""
+"""Unit tests for diffy.runtime.test_runner (100% mocked, no Docker daemon required)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from diffy.test_runner import (
+from diffy.runtime.test_runner import (
+    SANDBOX_DOCKERFILE,
     DockerTestRunner,
     format_test_result_for_model,
     parse_pytest_output,
@@ -184,3 +185,42 @@ def test_timeout_kills_container_and_leaves_edit_unverified(tmp_path: Path) -> N
     formatted = format_test_result_for_model(result)
     assert "UNVERIFIED" in formatted
     assert "Timeout: 5s" in formatted
+
+
+def test_sandbox_dockerfile_exists_and_runner_handles_image_build_and_errors(tmp_path: Path) -> None:
+    assert SANDBOX_DOCKERFILE.is_file()
+
+    workspace = Workspace(tmp_path)
+    workspace.write_file("a.py", "x = 1\n")
+
+    # 1. Missing sandbox image triggers `docker build`, then container startup failure (exit 125).
+    seen_cmds: list[list[str]] = []
+
+    def fake_build_then_daemon_err(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen_cmds.append(cmd)
+        if cmd[:2] == ["docker", "info"]:
+            return _completed(0)
+        if cmd[:3] == ["docker", "image", "inspect"]:
+            return _completed(1, stderr="No such image")
+        if cmd[:2] == ["docker", "build"]:
+            return _completed(0, stdout="Successfully built")
+        if cmd[:2] == ["docker", "run"]:
+            return _completed(125, stderr="docker: Error response from daemon: image pull failed.")
+        raise AssertionError(f"Unexpected command: {cmd}")
+
+    runner = DockerTestRunner(subprocess_runner=fake_build_then_daemon_err, sleep_fn=lambda _: None)
+    res_err = runner.run(workspace)
+    assert any(cmd[:2] == ["docker", "build"] for cmd in seen_cmds)
+    assert res_err.verified is False
+    assert res_err.command_error is not None
+    assert "Docker container failed" in res_err.command_error
+
+    # 2. Missing `docker` CLI on PATH fails closed cleanly.
+    def missing_docker(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise FileNotFoundError("docker not found")
+
+    runner_missing = DockerTestRunner(subprocess_runner=missing_docker, sleep_fn=lambda _: None)
+    res_missing = runner_missing.run(workspace)
+    assert res_missing.verified is False
+    assert res_missing.command_error is not None
+    assert "not installed" in res_missing.command_error.lower() or "docker" in res_missing.command_error.lower()

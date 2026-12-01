@@ -1,4 +1,4 @@
-"""Unit tests for diffy.whole_file using a mocked LLM client."""
+"""Unit tests for diffy.editing.whole_file using a mocked LLM client."""
 
 import json
 from pathlib import Path
@@ -6,8 +6,8 @@ from typing import Any
 
 import pytest
 
-from diffy.llm import ModelResponse
-from diffy.whole_file import (
+from diffy.providers.llm import ModelResponse
+from diffy.editing.whole_file import (
     WholeFileParseError,
     apply_whole_file_request,
     parse_whole_file_response,

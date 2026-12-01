@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -79,6 +80,12 @@ def is_secret_filename(filename: str) -> bool:
     if any(token in lower for token in _SECRET_SUBSTRINGS):
         return True
     return False
+
+
+def compute_content_sha256(content: str) -> str:
+    """Compute a deterministic SHA-256 digest for UTF-8 file content (CRLF-normalized)."""
+    normalized = content.replace("\r\n", "\n")
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
 def is_excluded_relative_path(relative_path: Path | str) -> bool:

@@ -1,10 +1,10 @@
-"""Unit tests for diffy.tools (ToolRegistry, read_file, apply_diff)."""
+"""Unit tests for diffy.runtime.tools (ToolRegistry, read_file, apply_diff)."""
 
 import json
 from pathlib import Path
 
-from diffy.test_runner import TestFailure, TestRunResult
-from diffy.tools import ToolSessionState, build_default_tool_registry, is_test_file
+from diffy.runtime.test_runner import TestFailure, TestRunResult
+from diffy.runtime.tools import ToolSessionState, build_default_tool_registry, is_test_file
 from diffy.workspace import Workspace
 
 
@@ -266,8 +266,8 @@ def test_list_files_read_lines_search_text_and_write_file_tools(tmp_path: Path) 
 
 
 def test_semantic_search_tool_and_post_edit_refresh(tmp_path: Path) -> None:
-    from diffy.semantic_index import SemanticCodeIndex
-    from tests.test_semantic_index import KeywordFakeEmbedder
+    from diffy.retrieval.semantic_index import SemanticCodeIndex
+    from tests.fakes import KeywordFakeEmbedder
 
     workspace = Workspace(tmp_path)
     workspace.write_file(
@@ -315,3 +315,108 @@ def test_semantic_search_tool_and_post_edit_refresh(tmp_path: Path) -> None:
     )
     assert updated_hit.ok is True
     assert "storage.py:3-5 (load_expenses)" in updated_hit.output
+
+
+def test_tools_block_in_workspace_secret_files(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    workspace.write_file(".env", "OPENROUTER_API_KEY=secret\n")
+    workspace.write_file("secrets.json", '{"key": "top-secret"}\n')
+    registry = build_default_tool_registry(workspace, auto_approve=True)
+
+    assert registry.execute("read_file", json.dumps({"path": ".env"})).ok is False
+    assert registry.execute("read_file", json.dumps({"path": "secrets.json"})).ok is False
+    assert (
+        registry.execute(
+            "read_lines",
+            json.dumps({"path": ".env", "start_line": 1, "end_line": 1}),
+        ).ok
+        is False
+    )
+    assert (
+        registry.execute(
+            "write_file",
+            json.dumps({"path": ".env.local", "content": "LEAK=1\n"}),
+        ).ok
+        is False
+    )
+    assert not (tmp_path / ".env.local").exists()
+
+
+def test_protect_tests_blocks_before_failure_and_write_file_respects_decline(
+    tmp_path: Path,
+) -> None:
+    workspace = Workspace(tmp_path)
+    workspace.write_file("tests/test_app.py", "def test_ok():\n    assert True\n")
+
+    previews: list[str] = []
+    registry = build_default_tool_registry(
+        workspace,
+        preview_and_confirm=lambda diff: (previews.append(diff) or False),
+        auto_approve=False,
+        protect_tests=True,
+    )
+    registry.execute("read_file", json.dumps({"path": "tests/test_app.py"}))
+
+    # Session-wide protect_tests=True blocks test edits even before any test has failed.
+    test_diff = (
+        "--- a/tests/test_app.py\n"
+        "+++ b/tests/test_app.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        " def test_ok():\n"
+        "-    assert True\n"
+        "+    assert 1 == 1\n"
+    )
+    blocked_diff = registry.execute("apply_diff", json.dumps({"diff": test_diff}))
+    assert blocked_diff.ok is False
+    assert "test protection is enabled" in blocked_diff.output.lower()
+
+    blocked_write = registry.execute(
+        "write_file",
+        json.dumps({"path": "tests/test_new.py", "content": "def test_x(): pass\n"}),
+    )
+    assert blocked_write.ok is False
+    assert not (tmp_path / "tests" / "test_new.py").exists()
+
+    # Non-test write_file shows a diff preview and respects user decline.
+    declined = registry.execute(
+        "write_file",
+        json.dumps({"path": "helper.py", "content": "x = 1\n"}),
+    )
+    assert declined.ok is True
+    assert "declined" in declined.output.lower()
+    assert len(previews) == 1
+    assert not (tmp_path / "helper.py").exists()
+
+
+def test_multi_file_apply_diff_is_atomic_and_requires_all_targets_read(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    workspace.write_file("a.py", "x = 1\n")
+    workspace.write_file("b.py", "y = 1\n")
+    registry = build_default_tool_registry(workspace, auto_approve=True)
+
+    multi_diff = (
+        "--- a/a.py\n"
+        "+++ b/a.py\n"
+        "@@ -1 +1 @@\n"
+        "-x = 1\n"
+        "+x = 2\n"
+        "--- a/b.py\n"
+        "+++ b/b.py\n"
+        "@@ -1 +1 @@\n"
+        "-y = 1\n"
+        "+y = 2\n"
+    )
+
+    # Reading only a.py -> must reject the whole multi-file diff and leave a.py untouched.
+    assert registry.execute("read_file", json.dumps({"path": "a.py"})).ok is True
+    rejected = registry.execute("apply_diff", json.dumps({"diff": multi_diff}))
+    assert rejected.ok is False
+    assert "must read 'b.py'" in rejected.output
+    assert workspace.read_file("a.py") == "x = 1\n"
+
+    # Reading b.py as well -> both files patch atomically.
+    assert registry.execute("read_file", json.dumps({"path": "b.py"})).ok is True
+    applied = registry.execute("apply_diff", json.dumps({"diff": multi_diff}))
+    assert applied.ok is True
+    assert workspace.read_file("a.py") == "x = 2\n"
+    assert workspace.read_file("b.py") == "y = 2\n"

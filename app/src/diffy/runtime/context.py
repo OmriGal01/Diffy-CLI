@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from diffy.config import DEFAULT_MAX_CONTEXT_TOKENS, DEFAULT_MAX_TOOL_OUTPUT_CHARS
-from diffy.llm import ModelResponse, ToolCall
-from diffy.whole_file import ChatClient
+from diffy.editing.whole_file import ChatClient
+from diffy.providers.llm import ModelResponse, ToolCall
 
 COMPACTION_SYSTEM_PROMPT = """You are summarizing a coding assistant conversation so the assistant can continue seamlessly with a smaller context window.
 

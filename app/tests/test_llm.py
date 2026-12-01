@@ -1,10 +1,10 @@
-"""Unit tests for diffy.llm using a mocked OpenAI SDK client."""
+"""Unit tests for diffy.providers.llm using a mocked OpenAI SDK client."""
 
 from types import SimpleNamespace
 from typing import Any
 
 from diffy.config import Settings
-from diffy.llm import OpenRouterClient, build_reasoning_extra_body, normalize_reasoning_effort
+from diffy.providers.llm import OpenRouterClient, build_reasoning_extra_body, normalize_reasoning_effort
 
 
 class FakeCompletions:

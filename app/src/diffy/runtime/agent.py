@@ -6,16 +6,16 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from diffy.context import CompactionResult, ContextManager
-from diffy.llm import ModelResponse, ToolCall
-from diffy.test_runner import TestRunResult, format_test_result_for_model
-from diffy.tools import (
+from diffy.providers.llm import ModelResponse, ToolCall
+from diffy.providers.tracing import TracingManager
+from diffy.runtime.context import CompactionResult, ContextManager
+from diffy.runtime.test_runner import TestRunResult, format_test_result_for_model
+from diffy.runtime.tools import (
     TestRunnerProtocol,
     ToolExecutionResult,
     ToolRegistry,
     ToolSessionState,
 )
-from diffy.tracing import TracingManager
 from diffy.workspace import Workspace
 
 DEFAULT_MAX_MODEL_CALLS = 8

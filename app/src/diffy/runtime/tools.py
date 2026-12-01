@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from diffy.patching import (
+from diffy.editing.patching import (
     PatchApplyError,
     PatchError,
     apply_unified_diff,
@@ -17,17 +17,17 @@ from diffy.patching import (
     compute_content_sha256,
     normalize_unified_diff,
 )
-from diffy.search import (
+from diffy.retrieval.search import (
     DEFAULT_MAX_SEARCH_RESULTS,
     format_search_result,
     search_workspace_text,
 )
-from diffy.semantic_index import (
+from diffy.retrieval.semantic_index import (
     DEFAULT_SEMANTIC_TOP_K,
     SemanticCodeIndex,
     format_semantic_search_result,
 )
-from diffy.test_runner import TestRunResult, format_test_result_for_model
+from diffy.runtime.test_runner import TestRunResult, format_test_result_for_model
 from diffy.workspace import Workspace, WorkspaceBoundaryError, is_secret_filename
 
 ToolHandler = Callable[[dict[str, Any]], str]

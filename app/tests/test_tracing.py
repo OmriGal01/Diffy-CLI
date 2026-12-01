@@ -1,8 +1,8 @@
-"""Unit tests for diffy.tracing (Respan wrapper, 100% offline/mocked)."""
+"""Unit tests for diffy.providers.tracing (Respan wrapper, 100% offline/mocked)."""
 
 from typing import Any
 
-from diffy.tracing import TracingManager
+from diffy.providers.tracing import TracingManager
 
 
 class FakeRespanClient:

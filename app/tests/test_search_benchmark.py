@@ -13,9 +13,9 @@ from diffy.benchmarks.search_benchmark import (
     print_search_comparison_report,
     run_search_comparison,
 )
-from diffy.semantic_index import SemanticCodeIndex
+from diffy.retrieval.semantic_index import SemanticCodeIndex
 from diffy.workspace import Workspace
-from tests.test_semantic_index import KeywordFakeEmbedder
+from tests.fakes import KeywordFakeEmbedder
 
 
 def test_run_search_comparison_on_demo_workspace_with_fake_embedder(tmp_path: Path) -> None:

@@ -1,10 +1,10 @@
-"""Unit tests for diffy.patching."""
+"""Unit tests for diffy.editing.patching."""
 
 from pathlib import Path
 
 import pytest
 
-from diffy.patching import (
+from diffy.editing.patching import (
     PatchApplyError,
     PatchError,
     StaleFileError,

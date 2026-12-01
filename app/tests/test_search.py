@@ -1,4 +1,4 @@
-"""Unit tests for diffy.search (ripgrep -> grep -> pure-Python fallback & exclusions)."""
+"""Unit tests for diffy.retrieval.search (ripgrep -> grep -> pure-Python fallback & exclusions)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from diffy.search import (
+from diffy.retrieval.search import (
     detect_search_backend,
     format_search_result,
     search_workspace_text,

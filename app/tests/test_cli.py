@@ -1,4 +1,4 @@
-"""Unit tests for diffy.cli interactive session and slash commands."""
+"""Unit tests for diffy.ui.cli interactive session and slash commands."""
 
 import json
 from pathlib import Path
@@ -6,9 +6,9 @@ from typing import Any
 
 from rich.console import Console
 
-from diffy.cli import ChatSession
+from diffy.ui.session import ChatSession
 from diffy.config import SUGGESTED_MODELS
-from diffy.llm import ModelResponse
+from diffy.providers.llm import ModelResponse
 from diffy.workspace import Workspace
 
 
@@ -171,8 +171,8 @@ def test_chat_session_compact_context_and_clear_commands(tmp_path: Path) -> None
 
 
 def test_chat_session_reindex_command_and_embeddings_banner(tmp_path: Path) -> None:
-    from diffy.semantic_index import SemanticCodeIndex
-    from tests.test_semantic_index import KeywordFakeEmbedder
+    from diffy.retrieval.semantic_index import SemanticCodeIndex
+    from tests.fakes import KeywordFakeEmbedder
 
     workspace = Workspace(tmp_path)
     workspace.write_file("analytics.py", "def calculate_average(xs):\n    return 0.0\n")
@@ -198,7 +198,7 @@ def test_chat_session_reindex_command_and_embeddings_banner(tmp_path: Path) -> N
 def test_chat_session_effort_command_forwards_effort_and_warns_non_reasoning_model(
     tmp_path: Path,
 ) -> None:
-    from diffy.models import ModelCatalog
+    from diffy.providers.models import ModelCatalog
 
     class EffortRecordingLLM:
         def __init__(self) -> None:

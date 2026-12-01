@@ -18,13 +18,13 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from diffy.agent import AGENT_SYSTEM_PROMPT, AgentRunResult, ToolChatClient, run_agent_turn
-from diffy.context import ContextManager
-from diffy.models import classify_model_api_error
-from diffy.semantic_index import EmbedderProtocol, SemanticCodeIndex
-from diffy.test_runner import TestRunResult
-from diffy.tools import ToolSessionState, build_default_tool_registry
-from diffy.tracing import TracingManager
+from diffy.providers.models import classify_model_api_error
+from diffy.providers.tracing import TracingManager
+from diffy.retrieval.semantic_index import EmbedderProtocol, SemanticCodeIndex
+from diffy.runtime.agent import AGENT_SYSTEM_PROMPT, AgentRunResult, ToolChatClient, run_agent_turn
+from diffy.runtime.context import ContextManager
+from diffy.runtime.test_runner import TestRunResult
+from diffy.runtime.tools import ToolSessionState, build_default_tool_registry
 from diffy.workspace import Workspace
 
 DEFAULT_MODEL_COMPARE_MAX_CALLS = 12

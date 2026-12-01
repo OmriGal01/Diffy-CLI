@@ -1,14 +1,14 @@
-"""Unit tests for diffy.agent (tool-calling loop, call limit, and auto-compaction)."""
+"""Unit tests for diffy.runtime.agent (tool-calling loop, call limit, and auto-compaction)."""
 
 import json
 from pathlib import Path
 from typing import Any
 
-from diffy.agent import AGENT_SYSTEM_PROMPT, run_agent_turn
-from diffy.context import ContextManager
-from diffy.llm import ModelResponse, ToolCall
-from diffy.test_runner import TestFailure, TestRunResult
-from diffy.tools import ToolSessionState, build_default_tool_registry
+from diffy.runtime.agent import AGENT_SYSTEM_PROMPT, run_agent_turn
+from diffy.runtime.context import ContextManager
+from diffy.providers.llm import ModelResponse, ToolCall
+from diffy.runtime.test_runner import TestFailure, TestRunResult
+from diffy.runtime.tools import ToolSessionState, build_default_tool_registry
 from diffy.workspace import Workspace
 
 
@@ -314,3 +314,148 @@ def test_agent_marks_edit_unverified_when_no_tests_ran(tmp_path: Path) -> None:
     assert result.edited_files is True
     assert result.edit_verified is False
     assert "No tests ran" in result.final_reply
+
+
+def test_agent_auto_compacts_and_executes_parallel_tool_calls(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    workspace.write_file("a.py", "a = 1\n")
+    workspace.write_file("b.py", "b = 2\n")
+    tools = build_default_tool_registry(workspace, auto_approve=True)
+
+    # Seed history exceeding the low token cap so run_agent_turn auto-compacts before the turn.
+    context = ContextManager(system_prompt=AGENT_SYSTEM_PROMPT, max_context_tokens=120)
+    context.add_user_message("Old turn " + ("context " * 80))
+    context.add_assistant_message("Old answer " + ("details " * 80))
+
+    compactions: list[int] = []
+    fake_llm = FakeToolChatClient(
+        [
+            # Response 1: compaction summary call.
+            ModelResponse("Summary of prior work.", "test-model", 50, 15, 65, 0.0001, 0.1),
+            # Response 2: two parallel tool calls in a single assistant turn.
+            ModelResponse(
+                "",
+                "test-model",
+                40,
+                20,
+                60,
+                0.0001,
+                0.1,
+                tool_calls=(
+                    ToolCall("p1", "read_file", json.dumps({"path": "a.py"})),
+                    ToolCall("p2", "read_file", json.dumps({"path": "b.py"})),
+                ),
+            ),
+            # Response 3: final answer.
+            ModelResponse("Read both a.py and b.py.", "test-model", 50, 10, 60, 0.0001, 0.1),
+        ]
+    )
+
+    result = run_agent_turn(
+        user_request="Inspect a.py and b.py",
+        llm=fake_llm,
+        tools=tools,
+        context=context,
+        model="test-model",
+        max_model_calls=4,
+        on_compact=lambda comp: compactions.append(comp.tokens_after),
+    )
+
+    assert result.stop_reason == "completed"
+    assert result.compacted is True
+    assert len(compactions) == 1
+    assert result.tool_calls_executed == 2
+    assert result.calls_made == 2
+
+
+def test_agent_fails_closed_on_timeout_and_call_limit_during_failing_tests(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path)
+    workspace.write_file("calc.py", "x = 1\n")
+
+    diff_text = "--- a/calc.py\n+++ b/calc.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+
+    # Case 1: Test sandbox timeout fails closed immediately without spinning in repair.
+    timeout_result = TestRunResult(
+        command="pytest",
+        sandbox="docker",
+        timeout_seconds=10.0,
+        exit_code=None,
+        passed=0,
+        failed=0,
+        errors=0,
+        skipped=0,
+        failures=(),
+        raw_output="",
+        timed_out=True,
+    )
+    runner_timeout = ScriptedTestRunner([timeout_result])
+    state1 = ToolSessionState()
+    tools1 = build_default_tool_registry(workspace, auto_approve=True, test_runner=runner_timeout, state=state1)
+    llm1 = FakeToolChatClient(
+        [
+            ModelResponse("", "m", 10, 10, 20, 0.0, 0.1, tool_calls=(
+                ToolCall("c1", "read_file", json.dumps({"path": "calc.py"})),
+            )),
+            ModelResponse("", "m", 10, 10, 20, 0.0, 0.1, tool_calls=(
+                ToolCall("c2", "apply_diff", json.dumps({"diff": diff_text})),
+            )),
+            ModelResponse("Done.", "m", 10, 5, 15, 0.0, 0.1),
+        ]
+    )
+    res_timeout = run_agent_turn(
+        user_request="Update x",
+        llm=llm1,
+        tools=tools1,
+        context=ContextManager(system_prompt=AGENT_SYSTEM_PROMPT),
+        model="m",
+        max_model_calls=6,
+        workspace=workspace,
+        test_runner=runner_timeout,
+        tool_state=state1,
+    )
+    assert res_timeout.stop_reason == "edit_unverified"
+    assert res_timeout.edit_verified is False
+    assert "timed out" in res_timeout.final_reply.lower()
+
+    # Case 2: Failing auto-test right when max_model_calls is reached stops cleanly as unverified.
+    workspace.write_file("calc.py", "x = 1\n")
+    failing_result = TestRunResult(
+        command="pytest",
+        sandbox="docker",
+        timeout_seconds=10.0,
+        exit_code=1,
+        passed=0,
+        failed=1,
+        errors=0,
+        skipped=0,
+        failures=(TestFailure("tests/test_calc.py::test_x", "AssertionError"),),
+        raw_output="1 failed",
+    )
+    runner_fail = ScriptedTestRunner([failing_result])
+    state2 = ToolSessionState()
+    tools2 = build_default_tool_registry(workspace, auto_approve=True, test_runner=runner_fail, state=state2)
+    llm2 = FakeToolChatClient(
+        [
+            ModelResponse("", "m", 10, 10, 20, 0.0, 0.1, tool_calls=(
+                ToolCall("c1", "read_file", json.dumps({"path": "calc.py"})),
+            )),
+            ModelResponse("", "m", 10, 10, 20, 0.0, 0.1, tool_calls=(
+                ToolCall("c2", "apply_diff", json.dumps({"diff": diff_text})),
+            )),
+            ModelResponse("Done.", "m", 10, 5, 15, 0.0, 0.1),
+        ]
+    )
+    res_limit = run_agent_turn(
+        user_request="Update x",
+        llm=llm2,
+        tools=tools2,
+        context=ContextManager(system_prompt=AGENT_SYSTEM_PROMPT),
+        model="m",
+        max_model_calls=3,
+        workspace=workspace,
+        test_runner=runner_fail,
+        tool_state=state2,
+    )
+    assert res_limit.stop_reason == "model_call_limit_reached"
+    assert res_limit.edit_verified is False
+    assert res_limit.calls_made == 3

@@ -1,10 +1,10 @@
-"""Unit tests for diffy.diff_edit using a mocked LLM client."""
+"""Unit tests for diffy.editing.diff_edit using a mocked LLM client."""
 
 from pathlib import Path
 from typing import Any
 
-from diffy.diff_edit import apply_diff_request, build_diff_messages, extract_unified_diff
-from diffy.llm import ModelResponse
+from diffy.editing.diff_edit import apply_diff_request, build_diff_messages, extract_unified_diff
+from diffy.providers.llm import ModelResponse
 from diffy.workspace import Workspace
 
 

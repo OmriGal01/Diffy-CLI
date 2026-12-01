@@ -8,7 +8,7 @@ from typing import Any
 from rich.console import Console
 
 from diffy.benchmarks.diff_benchmark import build_benchmark_table, run_whole_file_vs_diff_benchmark
-from diffy.llm import ModelResponse
+from diffy.providers.llm import ModelResponse
 from diffy.workspace import Workspace
 
 

@@ -8,7 +8,7 @@ from typing import Annotated, Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 
-from diffy.llm import ModelResponse
+from diffy.providers.llm import ModelResponse
 from diffy.workspace import Workspace
 
 WHOLE_FILE_SYSTEM_PROMPT = """You are Diffy, a Python coding assistant working inside a single workspace folder.

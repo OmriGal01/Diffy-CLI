@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from diffy.patching import (
+from diffy.editing.patching import (
     PatchApplyError,
     PatchError,
     StaleFileError,
@@ -15,7 +15,7 @@ from diffy.patching import (
     check_unified_diff,
     compute_content_sha256,
 )
-from diffy.whole_file import ChatClient
+from diffy.editing.whole_file import ChatClient
 from diffy.workspace import Workspace, WorkspaceBoundaryError
 
 DIFF_EDIT_SYSTEM_PROMPT = """You are Diffy, a Python coding assistant editing an existing file inside a workspace.

@@ -1,4 +1,4 @@
-from diffy.cli import main
+from diffy.ui.cli import main
 
 if __name__ == "__main__":
     main()

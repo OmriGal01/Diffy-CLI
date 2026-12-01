@@ -77,7 +77,15 @@ def test_load_settings_parses_context_caps_and_rejects_invalid(
         load_settings(env_file=tmp_path / "nonexistent.env")
 
 
-def load_settings_helper(secret: str):
-    from diffy.config import Settings
+def test_load_settings_allows_missing_api_key_when_not_required(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("DIFFY_DEFAULT_MODEL", raising=False)
 
-    return Settings(openrouter_api_key=secret)
+    settings = load_settings(
+        env_file=tmp_path / "nonexistent.env",
+        require_api_key=False,
+    )
+    assert settings.openrouter_api_key == ""
+    assert settings.default_model == DEFAULT_MODEL

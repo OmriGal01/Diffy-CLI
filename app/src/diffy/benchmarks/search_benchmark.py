@@ -13,9 +13,9 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
-from diffy.chunking import CodeChunk, find_chunk_for_line
-from diffy.search import search_workspace_text
-from diffy.semantic_index import IndexRefreshStats, SemanticCodeIndex
+from diffy.retrieval.chunking import CodeChunk, find_chunk_for_line
+from diffy.retrieval.search import search_workspace_text
+from diffy.retrieval.semantic_index import IndexRefreshStats, SemanticCodeIndex
 from diffy.workspace import Workspace
 
 DEFAULT_COMPARE_TOP_K = 3

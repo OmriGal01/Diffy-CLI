@@ -23,7 +23,7 @@ DEFAULT_TEST_COMMAND = "python -m pytest -v --tb=short -o cache_dir=/tmp/pytest_
 DEFAULT_TEST_TIMEOUT_SECONDS = 30.0
 DEFAULT_DOCKER_STARTUP_TIMEOUT_SECONDS = 60.0
 
-SANDBOX_DOCKERFILE = Path(__file__).resolve().parents[2] / "sandbox.Dockerfile"
+SANDBOX_DOCKERFILE = Path(__file__).resolve().parents[3] / "sandbox.Dockerfile"
 
 _SUMMARY_COUNT_PATTERN = re.compile(
     r"(\d+)\s+(passed|failed|errors?|skipped|xfailed|xpassed)\b",

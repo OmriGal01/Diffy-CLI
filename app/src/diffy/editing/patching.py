@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -10,7 +9,7 @@ from pathlib import Path
 
 from rich.syntax import Syntax
 
-from diffy.workspace import Workspace
+from diffy.workspace import Workspace, compute_content_sha256
 
 
 class PatchError(ValueError):
@@ -31,12 +30,6 @@ class PatchResult:
 
     modified_files: tuple[str, ...]
     diff_text: str
-
-
-def compute_content_sha256(content: str) -> str:
-    """Compute a deterministic SHA-256 digest for file content."""
-    normalized = content.replace("\r\n", "\n")
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
 def _strip_diff_header_path(raw_header_value: str, expected_prefix: str) -> str:
@@ -67,6 +60,13 @@ def normalize_unified_diff(diff_text: str) -> tuple[str, tuple[str, ...]]:
         if line.startswith("--- ") and index + 1 < len(lines) and lines[index + 1].startswith("+++ "):
             old_path = _strip_diff_header_path(line[4:], "a")
             new_path = _strip_diff_header_path(lines[index + 1][4:], "b")
+
+            # Prepend a `diff --git` file boundary header when missing so `git apply --recount`
+            # never misreads a second file's `--- a/...` line as a deleted line in the previous hunk.
+            if not (rebuilt_lines and rebuilt_lines[-1].startswith("diff --git ")):
+                git_old = new_path if old_path == "/dev/null" else old_path
+                git_new = old_path if new_path == "/dev/null" else new_path
+                rebuilt_lines.append(f"diff --git a/{git_old} b/{git_new}")
 
             old_header = "--- /dev/null" if old_path == "/dev/null" else f"--- a/{old_path}"
             new_header = "+++ /dev/null" if new_path == "/dev/null" else f"+++ b/{new_path}"

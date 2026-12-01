@@ -13,9 +13,8 @@ from typing import Any, Protocol
 
 import numpy as np
 
-from diffy.chunking import CodeChunk, chunk_source_file
-from diffy.patching import compute_content_sha256
-from diffy.workspace import Workspace
+from diffy.retrieval.chunking import CodeChunk, chunk_source_file
+from diffy.workspace import Workspace, compute_content_sha256
 
 DEFAULT_EMBEDDING_MODEL = "ibm-granite/granite-embedding-small-english-r2"
 DEFAULT_MODEL_CACHE_DIR = Path.home() / ".cache" / "diffy" / "models"

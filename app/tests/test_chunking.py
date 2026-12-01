@@ -1,10 +1,8 @@
-"""Unit tests for diffy.chunking."""
+"""Unit tests for diffy.retrieval.chunking."""
 
 from __future__ import annotations
 
-from pathlib import Path
-
-from diffy.chunking import chunk_source_file, find_chunk_for_line
+from diffy.retrieval.chunking import chunk_source_file, find_chunk_for_line
 
 
 def test_chunk_python_extracts_functions_methods_decorators_and_methodless_classes() -> None:
@@ -79,15 +77,23 @@ def test_chunk_non_python_uses_overlapping_line_windows() -> None:
 
 
 def test_find_chunk_for_line_matches_enclosing_function() -> None:
-    demo_analytics = (
-        Path(__file__).resolve().parents[2] / "demo" / "analytics.py"
-    ).read_text(encoding="utf-8")
-    chunks = chunk_source_file("analytics.py", demo_analytics)
+    source = (
+        '"""Analytics module."""\n'
+        "\n"
+        "def calculate_total(items):\n"
+        "    return sum(items)\n"
+        "\n"
+        "def calculate_average(items):\n"
+        "    if not items:\n"
+        "        return 0.0\n"
+        "    return sum(items) / len(items)\n"
+    )
+    chunks = chunk_source_file("analytics.py", source)
 
-    hit = find_chunk_for_line(chunks, "analytics.py", 19)
+    hit = find_chunk_for_line(chunks, "analytics.py", 8)
     assert hit is not None
     assert hit.symbol == "calculate_average"
-    assert hit.start_line <= 19 <= hit.end_line
+    assert hit.start_line == 6 and hit.end_line == 9
 
     # Line 1 is the module docstring outside any function.
     assert find_chunk_for_line(chunks, "analytics.py", 1) is None

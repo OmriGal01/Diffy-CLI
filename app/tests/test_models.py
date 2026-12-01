@@ -1,4 +1,4 @@
-"""Unit tests for diffy.models (OpenRouter model catalog validation & CLI selection)."""
+"""Unit tests for diffy.providers.models (OpenRouter model catalog validation & CLI selection)."""
 
 from __future__ import annotations
 
@@ -7,8 +7,9 @@ from typing import Any
 
 from rich.console import Console
 
-from diffy.cli import ChatSession, resolve_valid_model_interactively
-from diffy.models import ModelCatalog, classify_model_api_error
+from diffy.ui.cli import resolve_valid_model_interactively
+from diffy.ui.session import ChatSession
+from diffy.providers.models import ModelCatalog, classify_model_api_error
 from diffy.workspace import Workspace
 
 
