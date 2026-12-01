@@ -476,9 +476,15 @@ class DockerTestRunner:
         with self._lock:
             return self._ready, self._startup_error
 
-    def build_docker_run_command(self, staged_dir: Path, container_name: str) -> list[str]:
+    def build_docker_run_command(
+        self,
+        staged_dir: Path,
+        container_name: str,
+        test_command: str | None = None,
+    ) -> list[str]:
         """Construct the sealed docker run command with zero network and zero secrets."""
-        cmd_parts = shlex.split(self.test_command)
+        effective_command = test_command or self.test_command
+        cmd_parts = shlex.split(effective_command)
         return [
             "docker",
             "run",
@@ -519,12 +525,14 @@ class DockerTestRunner:
         workspace: Workspace,
         extra_files: dict[str, str] | None = None,
         on_waiting: Callable[[str], None] | None = None,
+        test_command: str | None = None,
     ) -> TestRunResult:
         """Run the test suite in a fresh disposable Docker container and parse results."""
+        effective_command = test_command or self.test_command
         ready, startup_error = self.wait_until_ready(on_waiting=on_waiting)
         if not ready:
             return TestRunResult(
-                command=self.test_command,
+                command=effective_command,
                 sandbox=self.sandbox_label,
                 timeout_seconds=self.timeout_seconds,
                 exit_code=None,
@@ -543,7 +551,11 @@ class DockerTestRunner:
         with tempfile.TemporaryDirectory(prefix="diffy-sandbox-") as temp_dir_str:
             staged_dir = Path(temp_dir_str)
             _stage_workspace_copy(workspace, staged_dir, extra_files=extra_files)
-            docker_cmd = self.build_docker_run_command(staged_dir, container_name)
+            docker_cmd = self.build_docker_run_command(
+                staged_dir,
+                container_name,
+                test_command=effective_command,
+            )
 
             try:
                 completed = self._run(
@@ -558,7 +570,7 @@ class DockerTestRunner:
                 partial_err = (exc.stderr or "") if isinstance(exc.stderr, str) else ""
                 combined = "\n".join(part for part in (partial_out, partial_err) if part).strip()
                 return TestRunResult(
-                    command=self.test_command,
+                    command=effective_command,
                     sandbox=self.sandbox_label,
                     timeout_seconds=self.timeout_seconds,
                     exit_code=None,
@@ -573,7 +585,7 @@ class DockerTestRunner:
                 )
             except FileNotFoundError:
                 return TestRunResult(
-                    command=self.test_command,
+                    command=effective_command,
                     sandbox=self.sandbox_label,
                     timeout_seconds=self.timeout_seconds,
                     exit_code=None,
@@ -598,7 +610,7 @@ class DockerTestRunner:
             and "pytest" not in combined_output.lower()
         ):
             return TestRunResult(
-                command=self.test_command,
+                command=effective_command,
                 sandbox=self.sandbox_label,
                 timeout_seconds=self.timeout_seconds,
                 exit_code=completed.returncode,
@@ -615,7 +627,7 @@ class DockerTestRunner:
         passed, failed, errors, skipped, failures = parse_pytest_output(combined_output)
 
         return TestRunResult(
-            command=self.test_command,
+            command=effective_command,
             sandbox=self.sandbox_label,
             timeout_seconds=self.timeout_seconds,
             exit_code=completed.returncode,

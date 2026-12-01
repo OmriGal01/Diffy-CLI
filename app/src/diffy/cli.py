@@ -22,6 +22,14 @@ from diffy.benchmarks.diff_benchmark import (
     build_benchmark_table,
     run_whole_file_vs_diff_benchmark,
 )
+from diffy.benchmarks.model_benchmark import (
+    DEFAULT_MODEL_COMPARE_MAX_CALLS,
+    ModelBenchmarkTask,
+    load_model_benchmark_task,
+    model_family,
+    print_model_comparison_report,
+    run_model_comparison,
+)
 from diffy.benchmarks.search_benchmark import (
     DEFAULT_COMPARE_TOP_K,
     load_lookup_questions,
@@ -838,6 +846,199 @@ def search_compare(
         raise typer.Exit(code=1) from exc
 
     print_search_comparison_report(console, report)
+
+
+@app.command("model-compare")
+def model_compare(
+    workspace: Path = typer.Option(
+        Path("."),
+        "--workspace",
+        "-w",
+        help="Target workspace to benchmark (for example, '../demo').",
+    ),
+    model_a: str | None = typer.Option(
+        None,
+        "--model-a",
+        "-a",
+        help="First OpenRouter model ID (defaults to DIFFY_DEFAULT_MODEL).",
+    ),
+    model_b: str | None = typer.Option(
+        None,
+        "--model-b",
+        "-b",
+        help="Second OpenRouter model ID from a different family.",
+    ),
+    task_file: Path | None = typer.Option(
+        None,
+        "--task-file",
+        "-t",
+        help="JSON task spec file (defaults to ../evals/demo_average_task.json if --prompt is omitted).",
+    ),
+    prompt: str | None = typer.Option(
+        None,
+        "--prompt",
+        "-p",
+        help="Ad-hoc coding prompt (overrides or replaces --task-file).",
+    ),
+    revision: str | None = typer.Option(
+        None,
+        "--revision",
+        "-r",
+        help="Optional Git commit/ref to extract clean baseline copies from.",
+    ),
+    acceptance_test: Path | None = typer.Option(
+        None,
+        "--acceptance-test",
+        help="Optional hidden pytest file outside the workspace to run after both models finish.",
+    ),
+    max_calls: int = typer.Option(
+        DEFAULT_MODEL_COMPARE_MAX_CALLS,
+        "--max-calls",
+        min=1,
+        help="Maximum LLM calls allowed per model (same for both models).",
+    ),
+    test_timeout: float = typer.Option(
+        30.0,
+        "--test-timeout",
+        min=1.0,
+        help="Timeout in seconds for each Docker test run.",
+    ),
+    save_dir: Path | None = typer.Option(
+        None,
+        "--save-dir",
+        help="Optional directory to keep each model's edited workspace copy after evaluation.",
+    ),
+    no_embeddings: bool = typer.Option(
+        False,
+        "--no-embeddings",
+        help="Disable semantic_search tool during comparison.",
+    ),
+) -> None:
+    """Compare two tool-capable models on clean copies with visible + hidden Docker tests."""
+    console = Console()
+
+    try:
+        settings = load_settings()
+        source_workspace = Workspace(workspace, extra_ignores=settings.extra_ignores)
+    except (ConfigError, FileNotFoundError, NotADirectoryError) as exc:
+        console.print(f"[red]Error:[/red] {escape(str(exc))}")
+        raise typer.Exit(code=1) from exc
+
+    # Resolve benchmark task spec (either from --task-file, --prompt, or default evals JSON).
+    resolved_task_file = task_file
+    if resolved_task_file is None and prompt is None:
+        default_task = Path(__file__).resolve().parents[3] / "evals" / "demo_average_task.json"
+        if default_task.is_file():
+            resolved_task_file = default_task
+        else:
+            console.print(
+                "[red]Error:[/red] Pass --task-file <path.json> or --prompt <text>."
+            )
+            raise typer.Exit(code=1)
+
+    try:
+        if resolved_task_file is not None:
+            base_task = load_model_benchmark_task(resolved_task_file)
+            resolved_acceptance = (
+                acceptance_test.expanduser().resolve()
+                if acceptance_test is not None
+                else base_task.acceptance_test_path
+            )
+            task = ModelBenchmarkTask(
+                name=base_task.name,
+                prompt=prompt.strip() if prompt is not None else base_task.prompt,
+                git_revision=revision if revision is not None else base_task.git_revision,
+                acceptance_test_path=resolved_acceptance,
+                description=base_task.description,
+            )
+        else:
+            assert prompt is not None
+            resolved_acceptance = (
+                acceptance_test.expanduser().resolve() if acceptance_test is not None else None
+            )
+            task = ModelBenchmarkTask(
+                name="custom-task",
+                prompt=prompt.strip(),
+                git_revision=revision,
+                acceptance_test_path=resolved_acceptance,
+            )
+    except (OSError, ValueError) as exc:
+        console.print(f"[red]Task error:[/red] {escape(str(exc))}")
+        raise typer.Exit(code=1) from exc
+
+    if task.acceptance_test_path is not None and not task.acceptance_test_path.is_file():
+        console.print(
+            f"[red]Error:[/red] Acceptance test file not found: {escape(str(task.acceptance_test_path))}"
+        )
+        raise typer.Exit(code=1)
+
+    chosen_a = model_a or settings.default_model
+    chosen_b = model_b
+    if chosen_b is None:
+        family_a = model_family(chosen_a)
+        chosen_b = next(
+            (candidate for candidate in SUGGESTED_MODELS if model_family(candidate) != family_a),
+            SUGGESTED_MODELS[0],
+        )
+
+    model_catalog = ModelCatalog(base_url=settings.openrouter_base_url)
+    validated_a = resolve_valid_model_interactively(
+        initial_model=chosen_a,
+        catalog=model_catalog,
+        console=console,
+        require_tools=True,
+    )
+    validated_b = resolve_valid_model_interactively(
+        initial_model=chosen_b,
+        catalog=model_catalog,
+        console=console,
+        require_tools=True,
+    )
+
+    llm_client = OpenRouterClient(settings=settings)
+    tracer = TracingManager(respan_api_key=settings.respan_api_key)
+    test_runner = DockerTestRunner(timeout_seconds=test_timeout)
+    test_runner.start_background_warmup(
+        on_status=lambda msg: console.print(f"[cyan]{escape(msg)}[/cyan]")
+    )
+
+    embedder: FastEmbedder | None = None
+    if not no_embeddings:
+        embedder = FastEmbedder(
+            model_name=settings.embedding_model,
+            cache_dir=settings.model_cache_dir,
+        )
+        embedder.start_background_warmup(
+            on_status=lambda msg: console.print(f"[cyan]{escape(msg)}[/cyan]")
+        )
+
+    console.print(
+        f"[bold]Comparing models:[/bold] [cyan]{escape(validated_a)}[/cyan] vs "
+        f"[cyan]{escape(validated_b)}[/cyan] (limit={max_calls} calls each)"
+    )
+
+    try:
+        report = run_model_comparison(
+            source_workspace=source_workspace,
+            llm=llm_client,
+            models=[validated_a, validated_b],
+            task=task,
+            test_runner=test_runner,
+            max_model_calls=max_calls,
+            embedder=embedder,
+            tracer=tracer,
+            save_dir=save_dir,
+            extra_ignores=settings.extra_ignores,
+            on_progress=lambda msg: console.print(f"[dim]{escape(msg)}[/dim]"),
+            on_waiting=lambda msg: console.print(f"[cyan]Waiting: {escape(msg)}[/cyan]"),
+        )
+    except Exception as exc:
+        console.print(f"[red]Model comparison failed:[/red] {escape(str(exc))}")
+        raise typer.Exit(code=1) from exc
+    finally:
+        tracer.shutdown()
+
+    print_model_comparison_report(console, report)
 
 
 def main() -> None:

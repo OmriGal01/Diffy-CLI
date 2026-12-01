@@ -72,10 +72,18 @@ class OpenRouterClient:
     def __init__(self, settings: Settings, client: OpenAI | None = None) -> None:
         self._default_model = settings.default_model
         # Allowing a pre-built client makes unit testing possible without live API calls.
-        self._client = client or OpenAI(
-            base_url=settings.openrouter_base_url,
-            api_key=settings.openrouter_api_key,
-        )
+        if client is None:
+            # The OpenAI SDK lazy-imports httpx on the first API call. Pre-importing it on
+            # the main thread prevents a concurrent-import race with the background FastEmbed
+            # warmup thread (which also imports httpx via huggingface_hub).
+            import httpx  # noqa: F401
+
+            self._client = OpenAI(
+                base_url=settings.openrouter_base_url,
+                api_key=settings.openrouter_api_key,
+            )
+        else:
+            self._client = client
 
     def chat(
         self,

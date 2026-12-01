@@ -1,0 +1,7 @@
+{
+  "name": "demo-average-command",
+  "description": "Milestone 5/7 benchmark task: add the average command to the multi-file ExpenseTracker demo starting from the pre-average baseline commit.",
+  "git_revision": "f30af72",
+  "prompt": "Add an \"average\" command that computes the mean expense amount rounded to 2 decimal places (or 0.00 when there are no expenses), prints it as \"Average: <amount>\", and lists \"average\" in the usage commands output.",
+  "acceptance_test": "test_average_acceptance.py"
+}
