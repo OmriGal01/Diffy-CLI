@@ -1,49 +1,355 @@
-# Diffy — Design Decisions (Draft)
+# Diffy
 
-> Working notes capturing architectural decisions made across milestones, to be expanded into the final README later.
+**Diffy** is a Python terminal coding harness powered by OpenRouter. Given a target project workspace, it lets an LLM discover files (via exact text search and local semantic code embeddings), inspect code slices, propose and atomically apply unified diffs, and verify edits inside a sealed no-network Docker test sandbox.
 
-## 1. Repo Layout & Packaging
-- **Strict boundaries:** Harness code lives in `app/`, the evolving demo project lives in `demo/`, and future hidden acceptance tests live outside `demo/`.
-- **Dependency management:** `uv` inside `app/` (`pyproject.toml` + `uv.lock`) for reproducible installs and a clean CLI entry point (`uv --directory app run diffy`).
+---
 
-## 2. CLI & Command Architecture
-- **Interactive REPL + shell subcommands:** Running `diffy` opens a chat loop (`cli.py`) where normal input goes to the agent and `/` commands trigger harness actions. One-shot benchmarks (`diffy compare`) are Typer shell subcommands.
-- **Command Registry (`commands.py`):** Single source of truth for slash command names, usage, help output, banner summary, aliases, and dispatch—no duplicated `if/elif` chains.
+## Table of Contents
 
-## 3. Workspace Sandboxing (`workspace.py`)
-- Every file read, write, diff, and search resolves paths against the workspace root (`Path.resolve()` + `is_relative_to(root)`), rejecting `../` traversal and absolute paths.
-- Secrets (`.env*`, keys), Git internals (`.git`), dependencies (`.venv`, `node_modules`), and generated/cache files (`__pycache__`, `.pytest_cache`) are excluded from discovery and search.
+1. [Installation](#1-installation)
+2. [Startup](#2-startup)
+3. [Dependencies](#3-dependencies)
+4. [App Flow & Architecture](#4-app-flow--architecture)
+5. [Design Choices](#5-design-choices)
+6. [Commands](#6-commands)
+7. [Benchmarks](#7-benchmarks)
 
-## 4. OpenRouter Client & Config (`config.py`, `llm.py`)
-- Uses the official `openai` Python SDK directly against `https://openrouter.ai/api/v1` with `extra_body={"usage": {"include": True}}` to capture token counts, elapsed time, and cost.
-- API keys (`OPENROUTER_API_KEY`, `RESPAN_API_KEY`) are loaded from env/`.env` (never committed) and marked `field(repr=False)` so they never leak into logs or tracebacks.
-- Whole-file structured responses (`whole_file.py`) are validated with **Pydantic v2**; automated tests mock all LLM/Respan calls (\$0 API cost).
+---
 
-## 5. Atomic Unified Diff Patching (`patching.py`, `diff_edit.py`)
-- **Reference line numbers:** Files sent to the model include 1-based line numbers so hunk headers are accurate.
-- **Pre-approval safety checks:** Before prompting `[y/N]`, Diffy validates workspace boundaries, checks a SHA-256 snapshot (rejecting stale files modified after read), and dry-runs `git apply --check --recount --unidiff-zero` in an isolated temp directory.
-- **Atomic writes:** Only after `git apply` succeeds completely in the temp copy are files written back to the workspace—bad patches never leave partial edits.
-- **LLM diff resilience:** `--recount` tolerates miscounted `@@` totals, `--unidiff-zero` allows valid mid-file hunks with zero trailing context, blank context lines with trailing spaces are normalized (preserving Python indentation), and patch failures return the actual surrounding lines from disk.
+## 1. Installation
 
-## 6. Native Tool Loop, Context Management & Respan Tracing
-- **Tool Registry (`tools.py`, `agent.py`):** OpenRouter native tool calling (`read_file`, `apply_diff`, `run_tests`, plus Milestone 5 multi-file tools) with a configurable `max_model_calls` cap that always prints calls made, limit, and stop reason.
-- **Context Manager (`context.py`):** Retains multi-turn conversation history, truncates oversized tool outputs, and compacts history using the active model—either automatically past `DIFFY_MAX_CONTEXT_TOKENS` (default `12,000`) or manually via `/compact`—always keeping tool-call/result pairs intact.
-- **Respan Tracing (`tracing.py`):** Uses `respan-ai` with `OpenAIInstrumentor()` only (quiet startup), `is_batching_enabled=False` (immediate export so `Ctrl+C` never drops completed spans), and `@workflow` / `@tool` spans while LLM traffic goes directly to OpenRouter.
+### Prerequisites
+- **Python 3.12+**
+- **[`uv`](https://docs.astral.sh/uv/)** (manages the virtualenv, lockfile, and `diffy` entrypoint inside `app/`)
+- **Git** (used for `git apply` atomic patching and `git archive` clean benchmark baselines)
+- **Docker** (used to run target unit tests and hidden acceptance tests in an isolated `--network none` container)
+- **Optional:** [`ripgrep`](https://github.com/BurntSushi/ripgrep) (`rg`) for fastest exact text search (Diffy automatically falls back to `grep`, then pure Python)
 
-## 7. Isolated Docker Test Sandbox & Self-Repair (`sandbox.Dockerfile`, `test_runner.py`)
-- **Project-agnostic runner:** Target tests live in the workspace (`demo/tests/`), while Diffy runs a configurable test command (default `pytest`) and parses exit codes, counts, and full failing test names + error messages.
-- **Privilege separation:** Diffy stays on the host (with network + API keys), while generated code and tests run inside a disposable container (`--rm --network none --read-only --tmpfs /tmp --memory 256m --cpus 1`, non-root `sandbox` user, `.env*` excluded) with a visible timeout and `docker rm -f` kill on hang.
-- **Async Docker warmup:** On launch, Diffy checks Docker Engine quickly, announces if Docker is loading *before* `diffy> `, and boots Docker Desktop / builds the image in a background thread so the user can type immediately—blocking only once a prompt or `/test` runs.
-- **Fail-closed verification & test lock:** Any edit triggers full-suite verification before reporting success. Zero tests collected, Docker/command failure, or timeout marks the edit `UNVERIFIED`. Failing tests automatically enable a per-turn `repair_lock` blocking `apply_diff` on test files during repair (normal turns allow test edits unless `/protect-tests on`).
+### Setup
+Run commands from the repository root (the directory containing `app/`, `demo/`, and `evals/`):
 
-## 8. Multi-File Navigation & Search (Milestone 5)
-- **Progressive disclosure:** `list_files` → `search_text` → `read_lines` (plus `write_file` for creating new source files) so the model finds and edits files from plain-English requests without dumping the whole repo into the prompt.
-- **Portable search backend:** Uses `ripgrep` (`rg`) when available, falling back to `grep`, and finally a pure-Python scanner—all sharing the same workspace exclusion rules.
+```bash
+# 1. Install harness dependencies into app/.venv
+uv --directory app sync
 
-## 9. Local Semantic Code Search & Incremental Index (Milestone 6)
-- **Hybrid retrieval toolset:** Keeps `search_text` for exact symbols/strings (fast and exact, like Claude Code / Codex CLI) alongside `semantic_search` for conceptual plain-English lookups (like Cursor / Windsurf), returning `(path, start_line-end_line)` so the model reads full code on demand via `read_lines`.
-- **Why `fastembed` + `numpy`:** Runs quantized local ONNX models on CPU via ONNX Runtime (~100–200 MB install, fast startup, no 2–3 GB PyTorch footprint like `sentence-transformers`, and no separate local daemon like Ollama). Downloaded ONNX weights live in a single user-level cache folder (`~/.cache/diffy/models`, overridable via `DIFFY_MODEL_CACHE_DIR`)—outside the repo and submission ZIP, persistent across reboots, and trivial to delete. Exact cosine similarity over a unit-normalized `numpy` `float32` matrix runs in < 1 ms for workspace-sized repos without a vector DB server.
-- **Async background model warmup:** Mirroring `DockerTestRunner`, Diffy starts warming up (downloading if not cached, and loading into memory) the embedding model in a background daemon thread on CLI launch—announcing status synchronously before `diffy> ` so the prompt never stalls—and only blocks inside tools/commands that actually require embeddings (`semantic_search`, `/reindex`).
-- **AST-aware chunking + metadata:** Parses Python files with `ast` into function/method boundaries (falling back to overlapping line windows for non-Python files or temporary syntax errors), prepending file path + symbol metadata so short methods retain context.
-- **Workspace cache (`.diffy_cache/`) with incremental SHA-256 updates:** Stores chunk metadata (`index_meta.json`) and vectors (`embeddings.npz`) inside `<workspace>/.diffy_cache/` (excluded from `workspace.py`, `.gitignore`, and the Docker test sandbox). On refresh, unchanged files reuse cached vectors while added, edited, or deleted files update incrementally.
-- **Model selection:** Defaults to `ibm-granite/granite-embedding-small-english-r2` (modern R2 / ModernBERT architecture, 180 MB ONNX, 384d, 8,192-token context, Apache 2.0 ungated) and is configurable via `DIFFY_EMBEDDING_MODEL` behind an `EmbedderProtocol` (making model swaps trivial and keeping unit tests 100% offline/mocked).
+# 2. Create your local .env file from the template (never committed)
+cp app/.env.example app/.env
+```
+
+Edit `app/.env` and set your keys:
+
+```env
+OPENROUTER_API_KEY=sk-or-...
+# Optional: enable Respan tracing for LLM & tool spans
+RESPAN_API_KEY=...
+```
+
+### Environment Variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `OPENROUTER_API_KEY` | *(required for LLM calls)* | OpenRouter API key (not required for offline `search-compare`). |
+| `RESPAN_API_KEY` | *(optional)* | Enables Respan tracing (`@workflow`, `@tool`, and OpenAI SDK spans). |
+| `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | OpenRouter API base URL. |
+| `DIFFY_DEFAULT_MODEL` | `z-ai/glm-5.3-flash` | Default OpenRouter model ID. |
+| `DIFFY_MAX_CONTEXT_TOKENS` | `12000` | Approximate token cap before automatic context compaction triggers. |
+| `DIFFY_MAX_TOOL_OUTPUT_CHARS` | `12000` | Maximum characters retained per tool output in history (head + tail kept). |
+| `DIFFY_TEST_COMMAND` | `python -m pytest -v --tb=short -o cache_dir=/tmp/pytest_cache` | Command executed inside the Docker test sandbox. |
+| `DIFFY_TEST_TIMEOUT` | `30` | Timeout in seconds for each Docker test run. |
+| `DIFFY_SANDBOX_IMAGE` | `diffy-test-sandbox:latest` | Docker image built from `app/sandbox.Dockerfile`. |
+| `DIFFY_EXTRA_IGNORES` | *(empty)* | Comma-separated extra workspace ignore patterns (e.g. `data,*.log`). |
+| `DIFFY_EMBEDDING_MODEL` | `ibm-granite/granite-embedding-small-english-r2` | Local FastEmbed ONNX model ID for `semantic_search`. |
+| `DIFFY_MODEL_CACHE_DIR` | `~/.cache/diffy/models` | User-level cache folder for downloaded ONNX embedding weights. |
+
+### Verify Installation (Offline / `$0` API Cost)
+
+```bash
+uv --directory app run --offline python -m pytest
+```
+
+All 107 automated unit and integration tests mock OpenRouter, Respan, Docker, and FastEmbed so they run in a few seconds with zero network or API cost.
+
+---
+
+## 2. Startup
+
+Launch an interactive coding session targeting a workspace (for example `../demo`):
+
+```bash
+uv --directory app run diffy --workspace ../demo
+```
+
+Common startup options:
+
+```bash
+# Pick a specific model, higher model-call budget, and reasoning effort
+uv --directory app run diffy \
+  --workspace ../demo \
+  --model openai/gpt-5-mini \
+  --max-calls 12 \
+  --effort low
+
+# Enable auto-approval of validated diffs (skips [y/N] confirmation prompts)
+uv --directory app run diffy --workspace ../demo --auto-approve
+
+# Run in legacy single-turn diff or whole-file mode
+uv --directory app run diffy --workspace ../demo --mode diff
+```
+
+### What happens on startup
+1. **Configuration & workspace check:** Loads `.env`/environment variables and verifies the workspace directory exists.
+2. **Pre-flight model validation:** Queries OpenRouter's free `/api/v1/models` catalog to verify the selected model is available and supports native `"tools"` (in `agent` mode). If invalid or unavailable, Diffy explains why and lets you pick another model interactively before starting.
+3. **Async background warmups:** Diffy checks Docker Engine and the local embedding model cache without blocking the prompt:
+   - If Docker Engine isn't running or `diffy-test-sandbox:latest` hasn't been built yet, Docker starts/builds on a background thread.
+   - If `ibm-granite/granite-embedding-small-english-r2` isn't cached in `~/.cache/diffy/models`, it downloads and loads into memory on a background thread.
+   - You get the `diffy> ` prompt immediately and only wait if a turn actually needs Docker or `semantic_search` before warmup finishes.
+
+---
+
+## 3. Dependencies
+
+### Python Packages (`app/pyproject.toml`)
+
+| Package | Role |
+| --- | --- |
+| `openai` | Official OpenAI Python SDK pointed directly at OpenRouter's OpenAI-compatible API (`extra_body` for cost & reasoning effort). |
+| `typer` | CLI argument parsing, validation, and subcommands (`diffy`, `compare`, `search-compare`, `model-compare`). |
+| `rich` | Terminal UI: startup banner, syntax-highlighted diff previews, test result panels, and benchmark tables. |
+| `pydantic` | Strict schema validation for whole-file JSON edit responses. |
+| `python-dotenv` | Loads local `.env` configuration without overriding existing shell environment variables. |
+| `respan-ai` | Optional telemetry exporting `@workflow`, `@tool`, and OpenAI SDK spans to Respan without proxying LLM traffic. |
+| `fastembed` | Lightweight CPU ONNX Runtime embeddings (~180 MB model weights, no PyTorch or local server daemon required). |
+| `numpy` | Exact cosine similarity search over unit-normalized `float32` code chunk vectors and `.npz` cache storage. |
+| `pytest` *(dev)* | Offline unit and integration test suite (`app/tests/`). |
+
+### External Runtime Tools
+- **`git`:** Used by `editing/patching.py` (`git apply --check --recount --unidiff-zero`) and `benchmarks/model_benchmark.py` (`git archive`).
+- **`docker`:** Builds `app/sandbox.Dockerfile` and runs target test suites in a disposable, no-network, read-only container.
+- **`rg` (optional):** Preferred exact text search backend in `retrieval/search.py`, with automatic fallback to `grep` and pure Python.
+
+---
+
+## 4. App Flow & Architecture
+
+### Repository & Package Layout
+
+The repository separates the **harness** (`app/`), the **target project** (`demo/`), and **external demo evaluation inputs** (`evals/`):
+
+```text
+.
+├── app/                         # Project-agnostic Diffy harness (uv-managed)
+│   ├── pyproject.toml
+│   ├── sandbox.Dockerfile       # Minimal non-root Python + pytest container
+│   ├── src/diffy/
+│   │   ├── config.py            # Env loading, defaults, redacted Settings
+│   │   ├── workspace.py         # Path sandbox, ignore policy, hashing, clean copy
+│   │   ├── providers/           # OpenRouter LLM client, model catalog, Respan tracing
+│   │   │   ├── llm.py
+│   │   │   ├── models.py
+│   │   │   └── tracing.py
+│   │   ├── editing/             # Atomic git-apply patching, diff & whole-file modes
+│   │   │   ├── patching.py
+│   │   │   ├── diff_edit.py
+│   │   │   └── whole_file.py
+│   │   ├── retrieval/           # Exact search, Python AST chunker, local embeddings
+│   │   │   ├── search.py
+│   │   │   ├── chunking.py
+│   │   │   └── semantic_index.py
+│   │   ├── runtime/             # Agent loop, context compaction, tools, Docker runner
+│   │   │   ├── agent.py
+│   │   │   ├── context.py
+│   │   │   ├── tools.py
+│   │   │   └── test_runner.py
+│   │   ├── ui/                  # Typer CLI, interactive REPL session, slash commands
+│   │   │   ├── cli.py
+│   │   │   ├── session.py
+│   │   │   └── commands.py
+│   │   └── benchmarks/          # Generic benchmark engines (diff, search, model)
+│   │       ├── diff_benchmark.py
+│   │       ├── search_benchmark.py
+│   │       └── model_benchmark.py
+│   └── tests/                   # 107 offline unit + integration tests
+├── demo/                        # Multi-file ExpenseTracker target project + unit tests
+└── evals/                       # Demo-specific lookup questions, task spec & hidden acceptance test
+```
+
+### Component Flow Diagram
+
+```mermaid
+flowchart TD
+    User["Developer in Terminal"] --> CLI["ui/cli.py (Typer CLI and Model Check)"]
+
+    subgraph UI["UI and Benchmarks"]
+        CLI -->|"Interactive REPL"| Session["ui/session.py (ChatSession)"]
+        CLI -->|"compare / search-compare / model-compare"| Bench["benchmarks/ (Diff, Search, Model)"]
+        Session -->|"/command"| Cmds["ui/commands.py (CommandRegistry)"]
+    end
+
+    Bench -.->|"Task specs and hidden tests"| Evals["evals/ (Outside Workspace)"]
+
+    subgraph Runtime["Agent Runtime"]
+        Session -->|"Coding prompt"| Agent["runtime/agent.py (Tool-Calling Loop)"]
+        Agent <-->|"History and compaction"| Context["runtime/context.py (ContextManager)"]
+        Agent -->|"Tool calls"| Tools["runtime/tools.py (ToolRegistry)"]
+    end
+
+    subgraph Providers["External Providers"]
+        Agent -->|"Chat, tools, effort"| LLM["providers/llm.py (OpenRouterClient)"]
+        LLM -->|"HTTPS"| OpenRouter["OpenRouter API"]
+        CLI -.->|"Pre-flight catalog check"| Catalog["providers/models.py (ModelCatalog)"]
+        Agent -.->|"Workflow and tool spans"| Tracing["providers/tracing.py (Respan)"]
+    end
+
+    subgraph CodeAccess["Editing and Retrieval"]
+        Tools -->|"list / read / write"| WS["workspace.py (Sandboxed Workspace)"]
+        Tools -->|"search_text"| Search["retrieval/search.py (rg, grep, Python)"]
+        Tools -->|"semantic_search"| SemIdx["retrieval/semantic_index.py (FastEmbed + .diffy_cache)"]
+        SemIdx --> Chunk["retrieval/chunking.py (Python AST + Line Windows)"]
+        Tools -->|"apply_diff"| Patch["editing/patching.py (SHA-256 + git apply)"]
+        Search --> WS
+        SemIdx --> WS
+        Patch --> WS
+    end
+
+    subgraph Sandbox["Isolated Test Sandbox"]
+        Tools -->|"run_tests"| Runner["runtime/test_runner.py (DockerTestRunner)"]
+        Agent -->|"Auto-verify edits"| Runner
+        Bench -->|"Visible + staged hidden tests"| Runner
+        Runner -->|"Clean copy without secrets"| Docker["Docker Container (network none, read-only, non-root)"]
+        Docker -->|"Fail: repair_lock / Pass: VERIFIED"| Agent
+    end
+```
+
+---
+
+## 5. Design Choices
+
+### 1. Layered Repo & Package Boundaries
+- **Three-way repo split (`app/` vs `demo/` vs `evals/`):** Keeps `app/` 100% project-agnostic so benchmarks and tools work on any repository, while `evals/` (hidden acceptance tests, demo task specs, lookup questions) stays strictly outside `demo/` so the agent, `search_text`, and `.diffy_cache` can never see it.
+- **Acyclic subpackage layering:** `config.py` + `workspace.py` form the base layer → `providers/`, `editing/`, and `retrieval/` provide independent capabilities → `runtime/` orchestrates the agent loop, tools, context, and Docker sandbox → `ui/` and `benchmarks/` sit on top as entry points.
+
+### 2. Workspace Sandboxing & Secret Hygiene (`workspace.py`)
+- Every file read, write, diff, and search resolves paths via `Path.resolve()` + `is_relative_to(root)`, blocking `../` traversal and absolute paths.
+- Secrets (`.env*`, `secrets.json`, `*.pem`, `*api_key*`), Git internals (`.git`), dependencies (`.venv`, `node_modules`), caches (`.diffy_cache`, `__pycache__`), and user-configured `DIFFY_EXTRA_IGNORES` are excluded from file listing, search, embeddings, and Docker staging.
+- API keys in `Settings` use `field(repr=False)` so secrets never appear in logs or tracebacks.
+
+### 3. OpenRouter Direct Integration, Model Validation & `/effort` (`providers/`)
+- Calls OpenRouter directly via the official `openai` SDK with `extra_body={"usage": {"include": True}}` so token usage, reasoning tokens, elapsed time, and USD cost are captured without a proxy.
+- **Pre-flight catalog check (`models.py`):** Validates model availability and `"tools"` support via OpenRouter's free `/api/v1/models` endpoint (with graceful offline fallback) and translates runtime provider errors into actionable messages.
+- **Reasoning effort control (`/effort`):** Maps `default`, `off`, `low`, `medium`, `high` onto OpenRouter's unified `reasoning` parameter (`{"effort": "none" | "low" | "medium" | "high"}`, or omitted for `default`), tracks reported `reasoning_tokens` in turn metrics, and warns if the active model does not advertise `reasoning` support.
+- **Thread-safe `httpx` pre-import:** Because the OpenAI SDK lazy-imports `httpx` on the first API call while the background FastEmbed thread also imports `httpx` via `huggingface_hub`, `OpenRouterClient.__init__()` pre-imports `httpx` on the main thread to prevent a concurrent-import race condition.
+- **Respan tracing (`tracing.py`):** Instruments `OpenAIInstrumentor()` only (quiet startup) with `is_batching_enabled=False` so `Ctrl+C` never drops completed spans.
+
+### 4. Resilient Atomic Unified Diff Patching (`editing/patching.py`)
+- **Reference line numbers:** `read_file`, `read_lines`, and `diff_edit` present 1-based line numbers so models generate accurate hunk locations.
+- **Pre-approval safety checks:** Before prompting `[y/N]`, Diffy verifies workspace boundaries, checks a SHA-256 read snapshot (`StaleFileError` if modified externally), and dry-runs `git apply --check --recount --unidiff-zero` in a temp directory.
+- **Atomic writes:** Files are written back to the workspace only after the entire patch succeeds in the temp directory—failed patches never leave partial edits.
+- **LLM quirk tolerance:** Automatically prepends missing `diff --git` file separators (so multi-file patches work cleanly under `--recount`), normalizes whitespace-only blank context lines without altering Python indentation, allows zero-trailing-context mid-file hunks (`--unidiff-zero`), and appends actual surrounding lines from disk whenever a patch fails so the model can self-correct.
+
+### 5. Native Tool Loop & Context Management (`runtime/agent.py`, `runtime/context.py`, `runtime/tools.py`)
+- **Progressive discovery toolset:** `list_files`, `search_text`, `semantic_search`, `read_lines`, `read_file`, `write_file`, `apply_diff`, and `run_tests` let the model navigate multi-file repos without dumping entire codebases into the prompt.
+- **Bounded turns & context:** Enforces a configurable `max_model_calls` cap (always printing calls used, limit, and stop reason), truncates oversized tool outputs (head + tail), and compacts conversation history automatically past `DIFFY_MAX_CONTEXT_TOKENS` or manually via `/compact` while keeping tool-call/tool-result pairs intact.
+
+### 6. Isolated Docker Test Sandbox & Anti-Cheat Self-Repair (`sandbox.Dockerfile`, `runtime/test_runner.py`)
+- **Why Docker instead of host subprocesses:** Running LLM-generated code directly on the developer's machine exposes local files, `.env` secrets, and outbound network access. Docker enforces clean **privilege separation**: Diffy stays on the host (with network + API keys), while generated code and tests run inside a fresh disposable container built from `app/sandbox.Dockerfile`:
+  - `--rm --network none --read-only --tmpfs /tmp:rw,size=64m --memory 256m --cpus 1`
+  - Non-root `sandbox` user, workspace mounted read-only from a clean temp copy with all secrets excluded (`Workspace.copy_clean_to()`).
+  - Hard timeout enforcement with `docker rm -f` cleanup on hangs.
+- **Staged hidden acceptance tests:** `DockerTestRunner.run(..., extra_files=..., test_command=...)` injects external acceptance tests from `evals/` purely into the disposable container without ever touching the target workspace on disk.
+- **Fail-closed verification & test lock:** Every edit automatically triggers the full unit test suite before reporting success. Zero tests collected, Docker/command errors, or timeouts immediately mark the edit `UNVERIFIED`. Failing tests activate a per-turn `repair_lock` blocking `apply_diff` and `write_file` on test files during repair (and `/protect-tests on` locks test files session-wide).
+
+### 7. Asynchronous Background Warmup & Two-Tier Caching (`runtime/test_runner.py`, `retrieval/semantic_index.py`)
+- **Why async warmup on daemon threads:** Cold-starting Docker Desktop, building `diffy-test-sandbox:latest`, or downloading/loading the 180 MB FastEmbed ONNX model can take several seconds. On CLI launch, Diffy performs fast synchronous checks (announcing status *before* `diffy> ` so output never collides with user typing), spawns background daemon threads for both Docker and the embedder, and returns the prompt immediately—blocking lazily only when a command actually needs Docker (`handle_prompt`, `/test`) or embeddings (`semantic_search`, `/reindex`).
+- **Two-tier caching for fast restarts and clean repos:**
+  1. **User-level model weights cache (`~/.cache/diffy/models`, overridable via `DIFFY_MODEL_CACHE_DIR`):** Keeps downloaded ONNX weights outside the repository and submission ZIP, persistent across workspaces and reboots. `FastEmbedder.is_cached_locally()` inspects this folder with a pure filesystem `.onnx` check so startup avoids eagerly importing `fastembed` on the main thread.
+  2. **Workspace-level incremental vector cache (`<workspace>/.diffy_cache/`):** Persists AST chunk metadata (`index_meta.json`) and unit-normalized `float32` vectors (`embeddings.npz`) keyed by per-file SHA-256 digests. Unchanged files reuse cached vectors with zero re-embedding on restart, while added, edited, or deleted files update incrementally (and `.diffy_cache/` is excluded from `workspace.py`, `.gitignore`, and Docker staging).
+
+### 8. Hybrid Code Retrieval & Local Embeddings (`retrieval/`)
+- **Grep + semantic search side-by-side:** `search_text` (`rg --sort path` → `grep` → Python fallback) handles exact identifiers and strings deterministically, while `semantic_search` handles plain-English conceptual queries and returns `(path, start_line-end_line)` so the model inspects code with `read_lines`.
+- **Why `fastembed` + `numpy`:** Runs quantized local ONNX models on CPU (~180 MB weights, fast startup, no 2–3 GB PyTorch dependency, no local daemon). Exact cosine similarity over a normalized `float32` matrix runs in `< 1 ms` for workspace-sized repos.
+- **AST-aware chunking:** Splits Python files along `ast` function/method/class boundaries (falling back to overlapping line windows for non-Python files or temporary syntax errors), prepending file path + symbol metadata so short methods keep context.
+
+---
+
+## 6. Commands
+
+### CLI Options (`diffy [OPTIONS]`)
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-w, --workspace <path>` | `.` | Target project directory the agent is allowed to read and edit. |
+| `-m, --model <id>` | `DIFFY_DEFAULT_MODEL` | OpenRouter model ID to use. |
+| `--mode <mode>` | `agent` | Edit mode: `agent`, `auto`, `diff`, or `whole-file`. |
+| `--max-calls <int>` | `8` | Maximum LLM calls allowed per agent turn. |
+| `--auto-approve` | `false` | Apply validated diffs automatically without `[y/N]` confirmation. |
+| `--effort <level>` | `default` | Reasoning effort: `default`, `off`, `low`, `medium`, or `high`. |
+| `--test-timeout <sec>` | `30.0` | Timeout in seconds for each Docker test run. |
+| `--test-cmd <cmd>` | `pytest` | Override test command executed inside the Docker container. |
+| `-v, --version` | — | Print Diffy version and exit. |
+
+### Interactive Slash Commands (inside `diffy> `)
+
+| Command | Description |
+| --- | --- |
+| `/help` | Show all available slash commands and usage. |
+| `/model [id\|number]` | List suggested models or switch model (validates availability & tool support). |
+| `/effort [default\|off\|low\|medium\|high]` | Show or change OpenRouter reasoning effort for subsequent turns. |
+| `/mode [agent\|auto\|diff\|whole-file]` | Show or switch the editing mode. |
+| `/auto-approve [on\|off]` | Toggle automatic diff application without `[y/N]` prompts. |
+| `/limit [n]` | Show or change the maximum model calls per agent turn. |
+| `/protect-tests [on\|off]` | Toggle session-wide lock preventing edits to test files (repair lock is always automatic). |
+| `/test` | Run the workspace unit tests immediately inside the isolated Docker sandbox. |
+| `/timeout [seconds]` | Show or change the unit test sandbox timeout. |
+| `/files` | List non-excluded files in the workspace. |
+| `/reindex` | Refresh the local semantic code index (`.diffy_cache/`). |
+| `/context` | Show current conversation turns, message count, and approximate token usage vs. cap. |
+| `/compact` | Manually summarize/compact conversation history using the active model. |
+| `/clear` | Clear conversation history. |
+| `/exit` *(alias `/quit`)* | Exit the interactive session. |
+
+---
+
+## 7. Benchmarks
+
+Diffy includes three generic, project-agnostic benchmark subcommands under `app/src/diffy/benchmarks/`. Demo-specific inputs live outside `demo/` in `evals/`.
+
+### 1. Whole-File vs. Unified Diff (`diffy compare`)
+Runs the same edit request in both `whole-file` and `diff` modes on two clean copies of a workspace and prints output tokens, elapsed time, cost, attempts, and pass/fail results:
+
+```bash
+uv --directory app run diffy compare \
+  --workspace ../demo \
+  --file expenses.py \
+  --prompt "Add a count command that prints the total number of expenses." \
+  --test "python -m pytest"
+```
+
+### 2. Grep vs. Local Semantic Embeddings (`diffy search-compare` — `$0` API Cost)
+Compares `search_text` (grep) against `semantic_search` (local FastEmbed ONNX model) on pre-marked lookup questions (defaults to `../evals/demo_lookup_questions.json` if present):
+
+```bash
+# Run the full multi-question comparison table (no OpenRouter API key needed)
+uv --directory app run diffy search-compare --workspace ../demo
+
+# Or test a single semantic query interactively
+uv --directory app run diffy search-compare \
+  --workspace ../demo \
+  --query "where does the app recover from missing or corrupt json"
+```
+
+### 3. Multi-Model Comparison with Hidden Acceptance Test (`diffy model-compare`)
+Extracts two identical clean copies of the workspace from a baseline Git commit (via `git archive`), runs two tool-capable models from different families with the exact same prompt, tools, visible tests, and call limit, and after **both** runs stop, evaluates both saved copies inside the **same sealed Docker sandbox** against:
+1. The workspace's **visible unit tests**
+2. An external **hidden acceptance test** staged only inside the disposable container (never written into the workspace)
+
+```bash
+# Uses ../evals/demo_average_task.json (git baseline f30af72 + evals/test_average_acceptance.py)
+uv --directory app run diffy model-compare \
+  --workspace ../demo \
+  --model-a z-ai/glm-5.3-flash \
+  --model-b openai/gpt-5-mini \
+  --max-calls 12
+
+# Optional: pass --save-dir <path> to preserve both edited workspace copies for inspection,
+# or pass --prompt / --revision / --acceptance-test to benchmark any other repository.
+```
