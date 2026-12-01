@@ -120,17 +120,17 @@ def build_default_command_registry() -> CommandRegistry:
         if argument.isdigit():
             choice_index = int(argument) - 1
             if 0 <= choice_index < len(SUGGESTED_MODELS):
-                session.model = SUGGESTED_MODELS[choice_index]
-                session.console.print(f"[green]Switched model to:[/green] {session.model}")
+                candidate = SUGGESTED_MODELS[choice_index]
+            else:
+                session.console.print(
+                    f"[red]Invalid model number. Choose 1-{len(SUGGESTED_MODELS)} "
+                    f"or pass a full model ID.[/red]"
+                )
                 return True
-            session.console.print(
-                f"[red]Invalid model number. Choose 1-{len(SUGGESTED_MODELS)} "
-                f"or pass a full model ID.[/red]"
-            )
-            return True
+        else:
+            candidate = argument
 
-        session.model = argument
-        session.console.print(f"[green]Switched model to:[/green] {session.model}")
+        session.select_model(candidate)
         return True
 
     @registry.register(

@@ -28,11 +28,13 @@ from diffy.config import (
     ConfigError,
     DEFAULT_MAX_CONTEXT_TOKENS,
     DEFAULT_MAX_TOOL_OUTPUT_CHARS,
+    SUGGESTED_MODELS,
     load_settings,
 )
 from diffy.context import CompactionResult, ContextManager
 from diffy.diff_edit import DiffEditResult, apply_diff_request
 from diffy.llm import ModelResponse, OpenRouterClient, ToolCall
+from diffy.models import ModelCatalog, classify_model_api_error
 from diffy.patching import render_diff_preview
 from diffy.search_benchmark import (
     DEFAULT_COMPARE_TOP_K,
@@ -173,6 +175,7 @@ class ChatSession:
         test_runner: DockerTestRunner | None = None,
         tool_state: ToolSessionState | None = None,
         semantic_index: SemanticCodeIndex | None = None,
+        model_catalog: ModelCatalog | None = None,
     ) -> None:
         self.workspace = workspace
         self.llm = llm
@@ -188,6 +191,7 @@ class ChatSession:
         self.test_runner = test_runner
         self.tool_state = tool_state or ToolSessionState()
         self.semantic_index = semantic_index
+        self.model_catalog = model_catalog
         self.context = context or ContextManager(
             system_prompt=AGENT_SYSTEM_PROMPT,
             max_context_tokens=DEFAULT_MAX_CONTEXT_TOKENS,
@@ -247,6 +251,27 @@ class ChatSession:
     def handle_command(self, raw_line: str) -> bool:
         """Dispatch a slash command through the registry."""
         return self.registry.dispatch(self, raw_line)
+
+    def select_model(self, candidate: str) -> bool:
+        """Validate availability/tool support before switching the active model."""
+        require_tools = self.mode == "agent"
+        if self.model_catalog is not None:
+            validation = self.model_catalog.validate(candidate, require_tools=require_tools)
+            if not validation.ok:
+                self.console.print(
+                    f"[red]Cannot switch to {escape(candidate)}:[/red] {escape(validation.reason or 'unavailable')}"
+                )
+                self.console.print(
+                    f"[dim]Keeping current model: {escape(self.model)}. "
+                    "Choose another with /model <number|id>.[/dim]"
+                )
+                return False
+            if not validation.catalog_checked and validation.reason:
+                self.console.print(f"[yellow]{escape(validation.reason)}[/yellow]")
+
+        self.model = candidate.strip()
+        self.console.print(f"[green]Switched model to:[/green] {self.model}")
+        return True
 
     def _ensure_docker_ready_before_work(self) -> None:
         """Block until background Docker warmup completes, showing a clear loading status."""
@@ -382,7 +407,11 @@ class ChatSession:
                 on_compact=self._report_auto_compaction,
             )
         except Exception as exc:
-            self.console.print(f"[red]Agent run failed:[/red] {exc}")
+            friendly = classify_model_api_error(self.model, exc)
+            if friendly is not None:
+                self.console.print(f"[red]Model error:[/red] {escape(friendly)}")
+            else:
+                self.console.print(f"[red]Agent run failed:[/red] {escape(str(exc))}")
             return
 
         if result.stop_reason == "completed":
@@ -469,6 +498,49 @@ class ChatSession:
                 self.handle_prompt(stripped)
 
 
+def resolve_valid_model_interactively(
+    initial_model: str,
+    catalog: ModelCatalog,
+    console: Console,
+    *,
+    require_tools: bool = True,
+    input_fn: Callable[[str], str] = input,
+) -> str:
+    """Validate an initial model choice and prompt the user to pick another if unavailable."""
+    candidate = initial_model
+    while True:
+        validation = catalog.validate(candidate, require_tools=require_tools)
+        if validation.ok:
+            if not validation.catalog_checked and validation.reason:
+                console.print(f"[yellow]{escape(validation.reason)}[/yellow]")
+            return validation.model_id
+
+        console.print(
+            f"[red]Model selection error:[/red] {escape(validation.reason or 'Model unavailable.')}"
+        )
+        console.print("[bold]Choose another model:[/bold]")
+        for index, model_id in enumerate(SUGGESTED_MODELS, start=1):
+            console.print(f"  {index}. {model_id}")
+
+        try:
+            raw_choice = input_fn("Enter model number or OpenRouter model ID (or 'q' to quit): ").strip()
+        except (EOFError, KeyboardInterrupt) as exc:
+            raise typer.Exit(code=1) from exc
+
+        if raw_choice.lower() in {"q", "quit", "exit"}:
+            raise typer.Exit(code=1)
+
+        if raw_choice.isdigit():
+            idx = int(raw_choice) - 1
+            if 0 <= idx < len(SUGGESTED_MODELS):
+                candidate = SUGGESTED_MODELS[idx]
+                continue
+            console.print(f"[red]Choose 1-{len(SUGGESTED_MODELS)} or enter a full model ID.[/red]")
+            continue
+
+        candidate = raw_choice
+
+
 @app.callback(invoke_without_command=True)
 def cli(
     ctx: typer.Context,
@@ -542,9 +614,17 @@ def cli(
         console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
+    # Validate model availability and tool support up front before starting the session.
+    model_catalog = ModelCatalog(base_url=settings.openrouter_base_url)
+    selected_model = resolve_valid_model_interactively(
+        initial_model=model or settings.default_model,
+        catalog=model_catalog,
+        console=console,
+        require_tools=(mode == "agent"),
+    )
+
     # Initialize Respan before creating the OpenAI client so auto-instrumentation attaches cleanly.
     tracer = TracingManager(respan_api_key=settings.respan_api_key)
-    selected_model = model or settings.default_model
     llm_client = OpenRouterClient(settings=settings)
     context_manager = ContextManager(
         system_prompt=AGENT_SYSTEM_PROMPT,
@@ -581,6 +661,7 @@ def cli(
         tracer=tracer,
         test_runner=test_runner,
         semantic_index=semantic_index,
+        model_catalog=model_catalog,
     )
     try:
         session.run()
