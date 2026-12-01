@@ -82,6 +82,8 @@ def _search_with_ripgrep(
         "--color",
         "never",
         "--no-ignore-vcs",
+        "--sort",
+        "path",
     ]
     if not case_sensitive:
         cmd.append("--ignore-case")

@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-import os
 
 import typer
-from dotenv import load_dotenv
 from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
@@ -28,10 +26,8 @@ from diffy.commands import (
 )
 from diffy.config import (
     ConfigError,
-    DEFAULT_EMBEDDING_MODEL,
     DEFAULT_MAX_CONTEXT_TOKENS,
     DEFAULT_MAX_TOOL_OUTPUT_CHARS,
-    DEFAULT_MODEL_CACHE_DIR,
     load_settings,
 )
 from diffy.context import CompactionResult, ContextManager
@@ -691,29 +687,16 @@ def search_compare(
 ) -> None:
     """Compare grep vs. local code embeddings on 4 lookup questions (no LLM / $0 API cost)."""
     console = Console()
-    load_dotenv(override=False)
-
-    raw_extra_ignores = os.getenv("DIFFY_EXTRA_IGNORES", "").strip()
-    extra_ignores = tuple(
-        item.strip() for item in raw_extra_ignores.split(",") if item.strip()
-    )
-    selected_model = (
-        embedding_model
-        or os.getenv("DIFFY_EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL).strip()
-        or DEFAULT_EMBEDDING_MODEL
-    )
-    raw_cache_dir = os.getenv("DIFFY_MODEL_CACHE_DIR", "").strip()
-    model_cache_dir = (
-        Path(raw_cache_dir).expanduser() if raw_cache_dir else DEFAULT_MODEL_CACHE_DIR
-    )
 
     try:
-        target_workspace = Workspace(workspace, extra_ignores=extra_ignores)
-    except (FileNotFoundError, NotADirectoryError) as exc:
+        settings = load_settings(require_api_key=False)
+        target_workspace = Workspace(workspace, extra_ignores=settings.extra_ignores)
+    except (ConfigError, FileNotFoundError, NotADirectoryError) as exc:
         console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
-    embedder = FastEmbedder(model_name=selected_model, cache_dir=model_cache_dir)
+    selected_model = embedding_model or settings.embedding_model
+    embedder = FastEmbedder(model_name=selected_model, cache_dir=settings.model_cache_dir)
     embedder.start_background_warmup(
         on_status=lambda msg: console.print(f"[cyan]{escape(msg)}[/cyan]")
     )

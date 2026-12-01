@@ -82,22 +82,6 @@ def _default_fastembed_factory(model_name: str, cache_dir: Path) -> Any:
     return TextEmbedding(model_name=model_name, cache_dir=str(cache_dir))
 
 
-def _resolve_hf_repo_for_model(model_name: str) -> str | None:
-    """Look up the HuggingFace repo slug used by FastEmbed for a supported model name."""
-    try:
-        from fastembed import TextEmbedding
-
-        for entry in TextEmbedding.list_supported_models():
-            if entry.get("model") == model_name:
-                sources = entry.get("sources") or {}
-                hf_repo = sources.get("hf")
-                if isinstance(hf_repo, str) and hf_repo.strip():
-                    return hf_repo.strip()
-    except Exception:
-        return None
-    return None
-
-
 class FastEmbedder:
     """Local ONNX embedding runner with async background warmup mirroring DockerTestRunner."""
 
@@ -136,21 +120,23 @@ class FastEmbedder:
             self._status_message = message
 
     def is_cached_locally(self) -> bool:
-        """Best-effort check for whether this model's ONNX weights already exist in cache_dir."""
+        """Fast filesystem-only check for cached ONNX weights (avoids importing fastembed on main thread)."""
         if self._cache_checker is not None:
             return self._cache_checker(self.model_name, self.cache_dir)
 
         if not self.cache_dir.is_dir():
             return False
 
-        candidates: list[str] = [self.model_name.replace("/", "--")]
-        hf_repo = _resolve_hf_repo_for_model(self.model_name)
-        if hf_repo:
-            candidates.insert(0, hf_repo.replace("/", "--"))
+        full_slug = self.model_name.replace("/", "--").lower()
+        short_name = self.model_name.split("/")[-1].lower()
 
-        for slug in candidates:
-            model_dir = self.cache_dir / f"models--{slug}"
-            if model_dir.is_dir() and any(model_dir.rglob("*.onnx")):
+        for entry in self.cache_dir.iterdir():
+            if not entry.is_dir() or not entry.name.startswith("models--"):
+                continue
+            dir_name_lower = entry.name.lower()
+            if (full_slug in dir_name_lower or short_name in dir_name_lower) and any(
+                entry.rglob("*.onnx")
+            ):
                 return True
         return False
 

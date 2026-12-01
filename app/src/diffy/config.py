@@ -82,10 +82,15 @@ def _parse_positive_float(env_name: str, default: float) -> float:
     return value
 
 
-def load_settings(env_file: Path | None = None) -> Settings:
+def load_settings(
+    env_file: Path | None = None,
+    *,
+    require_api_key: bool = True,
+) -> Settings:
     """Load Diffy settings from environment variables (and an optional .env file).
 
     Existing environment variables always take precedence over values in .env.
+    Pass `require_api_key=False` for purely local commands (such as `search-compare`).
     """
     if env_file is not None:
         load_dotenv(dotenv_path=env_file, override=False)
@@ -94,7 +99,7 @@ def load_settings(env_file: Path | None = None) -> Settings:
         load_dotenv(override=False)
 
     api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
-    if not api_key:
+    if require_api_key and not api_key:
         raise ConfigError(
             "OPENROUTER_API_KEY is not set. "
             "Set it in your environment or copy .env.example to .env and add your key."
