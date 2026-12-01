@@ -10,6 +10,35 @@ from openai import OpenAI
 
 from diffy.config import Settings
 
+VALID_REASONING_EFFORTS: tuple[str, ...] = ("default", "off", "low", "medium", "high")
+
+
+def normalize_reasoning_effort(raw_effort: str | None) -> str | None:
+    """Validate and normalize a reasoning effort level ('default' -> None, 'none' -> 'off')."""
+    if raw_effort is None:
+        return None
+    cleaned = raw_effort.strip().lower()
+    if not cleaned or cleaned == "default":
+        return None
+    if cleaned == "none":
+        return "off"
+    if cleaned in {"off", "low", "medium", "high"}:
+        return cleaned
+    raise ValueError(
+        f"Invalid reasoning effort '{raw_effort}'. "
+        f"Choose from: {', '.join(VALID_REASONING_EFFORTS)}."
+    )
+
+
+def build_reasoning_extra_body(reasoning_effort: str | None) -> dict[str, Any] | None:
+    """Map a normalized reasoning effort setting to OpenRouter's unified `reasoning` payload."""
+    normalized = normalize_reasoning_effort(reasoning_effort)
+    if normalized is None:
+        return None
+    if normalized == "off":
+        return {"effort": "none"}
+    return {"effort": normalized}
+
 
 @dataclass(frozen=True)
 class ToolCall:
@@ -33,6 +62,25 @@ class ModelResponse:
     elapsed_seconds: float
     tool_calls: tuple[ToolCall, ...] = ()
     finish_reason: str | None = None
+    reasoning_tokens: int | None = None
+
+
+def _extract_reasoning_tokens(usage: Any) -> int | None:
+    """Read optional reasoning token count from OpenRouter/OpenAI completion_tokens_details."""
+    if usage is None:
+        return None
+    details = getattr(usage, "completion_tokens_details", None)
+    if details is None:
+        model_extra = getattr(usage, "model_extra", None)
+        if isinstance(model_extra, dict):
+            details = model_extra.get("completion_tokens_details")
+    if details is None:
+        return None
+    if isinstance(details, dict):
+        raw = details.get("reasoning_tokens")
+    else:
+        raw = getattr(details, "reasoning_tokens", None)
+    return int(raw) if raw is not None else None
 
 
 def _extract_cost_usd(usage: Any) -> float | None:
@@ -90,14 +138,22 @@ class OpenRouterClient:
         messages: list[dict[str, Any]],
         model: str | None = None,
         tools: list[dict[str, Any]] | None = None,
+        reasoning_effort: str | None = None,
     ) -> ModelResponse:
-        """Send chat messages (and optional tool schemas) to OpenRouter."""
+        """Send chat messages (and optional tool schemas / reasoning effort) to OpenRouter."""
         selected_model = model or self._default_model
+        extra_body: dict[str, Any] = {
+            # OpenRouter includes token cost in usage when this flag is set.
+            "usage": {"include": True},
+        }
+        reasoning_payload = build_reasoning_extra_body(reasoning_effort)
+        if reasoning_payload is not None:
+            extra_body["reasoning"] = reasoning_payload
+
         request_kwargs: dict[str, Any] = {
             "model": selected_model,
             "messages": messages,
-            # OpenRouter includes token cost in usage when this flag is set.
-            "extra_body": {"usage": {"include": True}},
+            "extra_body": extra_body,
         }
         if tools:
             request_kwargs["tools"] = tools
@@ -122,4 +178,5 @@ class OpenRouterClient:
             elapsed_seconds=elapsed_seconds,
             tool_calls=_extract_tool_calls(message),
             finish_reason=getattr(choice, "finish_reason", None),
+            reasoning_tokens=_extract_reasoning_tokens(usage),
         )

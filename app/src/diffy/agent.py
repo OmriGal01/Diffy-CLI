@@ -78,6 +78,7 @@ class AgentRunResult:
     edited_files: bool = False
     edit_verified: bool | None = None
     last_test_result: TestRunResult | None = None
+    total_reasoning_tokens: int | None = None
 
 
 def run_agent_turn(
@@ -91,6 +92,7 @@ def run_agent_turn(
     workspace: Workspace | None = None,
     test_runner: TestRunnerProtocol | None = None,
     tool_state: ToolSessionState | None = None,
+    reasoning_effort: str | None = None,
     on_tool_call: Callable[[ToolCall, ToolExecutionResult], None] | None = None,
     on_test_result: Callable[[TestRunResult], None] | None = None,
     on_compact: Callable[[CompactionResult], None] | None = None,
@@ -126,6 +128,8 @@ def run_agent_turn(
         tool_calls_executed = 0
         total_output_tokens = 0
         has_token_data = False
+        total_reasoning_tokens = 0
+        has_reasoning_token_data = False
         total_elapsed_seconds = 0.0
         total_cost_usd = 0.0
         has_cost_data = False
@@ -133,11 +137,14 @@ def run_agent_turn(
         tool_schemas = tools.schemas()
 
         while calls_made < max_model_calls:
-            response = llm.chat(
-                messages=context.messages(),
-                model=model,
-                tools=tool_schemas,
-            )
+            chat_kwargs: dict[str, Any] = {
+                "messages": context.messages(),
+                "model": model,
+                "tools": tool_schemas,
+            }
+            if reasoning_effort is not None:
+                chat_kwargs["reasoning_effort"] = reasoning_effort
+            response = llm.chat(**chat_kwargs)
             calls_made += 1
             used_model = response.model
             total_elapsed_seconds += response.elapsed_seconds
@@ -145,6 +152,9 @@ def run_agent_turn(
             if response.completion_tokens is not None:
                 total_output_tokens += response.completion_tokens
                 has_token_data = True
+            if response.reasoning_tokens is not None:
+                total_reasoning_tokens += response.reasoning_tokens
+                has_reasoning_token_data = True
             if response.cost_usd is not None:
                 total_cost_usd += response.cost_usd
                 has_cost_data = True
@@ -179,6 +189,9 @@ def run_agent_turn(
                                 edited_files=True,
                                 edit_verified=False,
                                 last_test_result=latest,
+                                total_reasoning_tokens=(
+                                    total_reasoning_tokens if has_reasoning_token_data else None
+                                ),
                             )
 
                         # Tests ran and failed: feed failure output back so the model can repair
@@ -209,6 +222,9 @@ def run_agent_turn(
                             edited_files=True,
                             edit_verified=False,
                             last_test_result=latest,
+                            total_reasoning_tokens=(
+                                total_reasoning_tokens if has_reasoning_token_data else None
+                            ),
                         )
 
                 verified_flag: bool | None = None
@@ -229,6 +245,9 @@ def run_agent_turn(
                     edited_files=state.edited_in_turn,
                     edit_verified=verified_flag,
                     last_test_result=state.last_test_result,
+                    total_reasoning_tokens=(
+                        total_reasoning_tokens if has_reasoning_token_data else None
+                    ),
                 )
 
             for call in response.tool_calls:
@@ -273,6 +292,9 @@ def run_agent_turn(
             edited_files=state.edited_in_turn,
             edit_verified=verified_on_limit,
             last_test_result=state.last_test_result,
+            total_reasoning_tokens=(
+                total_reasoning_tokens if has_reasoning_token_data else None
+            ),
         )
 
     try:

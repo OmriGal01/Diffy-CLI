@@ -193,3 +193,90 @@ def test_chat_session_reindex_command_and_embeddings_banner(tmp_path: Path) -> N
     output = console.export_text()
     assert "fake/test-embedder" in output
     assert "Semantic index ready: 1 file(s), 1 chunk(s)" in output
+
+
+def test_chat_session_effort_command_forwards_effort_and_warns_non_reasoning_model(
+    tmp_path: Path,
+) -> None:
+    from diffy.models import ModelCatalog
+
+    class EffortRecordingLLM:
+        def __init__(self) -> None:
+            self.efforts_used: list[str | None] = []
+
+        def chat(
+            self,
+            messages: list[dict[str, Any]],
+            model: str | None = None,
+            tools: list[dict[str, Any]] | None = None,
+            reasoning_effort: str | None = None,
+        ) -> ModelResponse:
+            self.efforts_used.append(reasoning_effort)
+            return ModelResponse(
+                content="Answered.",
+                model=model or "openai/gpt-5-mini",
+                prompt_tokens=10,
+                completion_tokens=60,
+                total_tokens=70,
+                cost_usd=0.0001,
+                elapsed_seconds=0.2,
+                reasoning_tokens=40 if reasoning_effort == "high" else None,
+            )
+
+    catalog = ModelCatalog(
+        fetcher=lambda _url: {
+            "data": [
+                {
+                    "id": "openai/gpt-5-mini",
+                    "name": "GPT-5 Mini",
+                    "supported_parameters": ["tools", "reasoning"],
+                },
+                {
+                    "id": "meta-llama/plain-coder",
+                    "name": "Plain Coder",
+                    "supported_parameters": ["tools"],
+                },
+            ]
+        }
+    )
+
+    workspace = Workspace(tmp_path)
+    llm = EffortRecordingLLM()
+    console = Console(record=True, width=140)
+
+    session = ChatSession(
+        workspace=workspace,
+        llm=llm,
+        model="openai/gpt-5-mini",
+        mode="agent",
+        console=console,
+        model_catalog=catalog,
+    )
+
+    assert session.handle_command("/effort") is True
+    assert session.handle_command("/effort high") is True
+    assert session.reasoning_effort == "high"
+
+    session.handle_prompt("Explain the workspace")
+    assert llm.efforts_used == ["high"]
+
+    # Invalid effort is rejected cleanly without changing state.
+    assert session.handle_command("/effort turbo") is True
+    assert session.reasoning_effort == "high"
+
+    # Switching to a non-reasoning model and setting effort emits a clear note.
+    assert session.handle_command("/model meta-llama/plain-coder") is True
+    assert session.handle_command("/effort low") is True
+    assert session.reasoning_effort == "low"
+
+    # Resetting to default clears the explicit override.
+    assert session.handle_command("/effort default") is True
+    assert session.reasoning_effort is None
+
+    output = console.export_text()
+    assert "Reasoning effort: default" in output
+    assert "Reasoning effort set to: high" in output
+    assert "reasoning=40" in output
+    assert "Invalid reasoning effort 'turbo'" in output
+    assert "does not advertise 'reasoning' support" in output
+    assert "Reasoning effort set to: default" in output

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from diffy.config import SUGGESTED_MODELS
+from diffy.llm import VALID_REASONING_EFFORTS
 
 if TYPE_CHECKING:
     from diffy.cli import ChatSession
@@ -131,6 +132,23 @@ def build_default_command_registry() -> CommandRegistry:
             candidate = argument
 
         session.select_model(candidate)
+        return True
+
+    @registry.register(
+        "effort",
+        "Show or set model reasoning effort (default, off, low, medium, high)",
+        usage=f"{COMMAND_PREFIX}effort [default|off|low|medium|high]",
+    )
+    def _cmd_effort(session: ChatSession, argument: str) -> bool:
+        if not argument:
+            active = session.reasoning_effort or "default"
+            session.console.print(f"[bold]Reasoning effort:[/bold] {active}")
+            session.console.print(
+                f"[dim]Available levels: {', '.join(VALID_REASONING_EFFORTS)}[/dim]"
+            )
+            return True
+
+        session.set_reasoning_effort(argument)
         return True
 
     @registry.register(

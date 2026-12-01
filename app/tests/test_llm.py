@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from diffy.config import Settings
-from diffy.llm import OpenRouterClient
+from diffy.llm import OpenRouterClient, build_reasoning_extra_body, normalize_reasoning_effort
 
 
 class FakeCompletions:
@@ -112,3 +112,47 @@ def test_chat_passes_tools_and_extracts_tool_calls() -> None:
     assert completions.last_kwargs is not None
     assert completions.last_kwargs["tools"] == schemas
     assert completions.last_kwargs["tool_choice"] == "auto"
+
+
+def test_chat_passes_reasoning_effort_and_extracts_reasoning_tokens() -> None:
+    fake_response = SimpleNamespace(
+        model="openai/gpt-5-mini",
+        choices=[SimpleNamespace(message=SimpleNamespace(content="42"))],
+        usage=SimpleNamespace(
+            prompt_tokens=20,
+            completion_tokens=150,
+            total_tokens=170,
+            cost=0.0004,
+            completion_tokens_details=SimpleNamespace(reasoning_tokens=120),
+        ),
+    )
+    fake_client, completions = _build_fake_client(fake_response)
+    settings = Settings(openrouter_api_key="sk-or-test")
+    llm = OpenRouterClient(settings=settings, client=fake_client)
+
+    result_high = llm.chat(
+        messages=[{"role": "user", "content": "Solve"}],
+        model="openai/gpt-5-mini",
+        reasoning_effort="high",
+    )
+    assert result_high.reasoning_tokens == 120
+    assert completions.last_kwargs is not None
+    assert completions.last_kwargs["extra_body"] == {
+        "usage": {"include": True},
+        "reasoning": {"effort": "high"},
+    }
+
+    llm.chat(
+        messages=[{"role": "user", "content": "Fast answer"}],
+        model="openai/gpt-5-mini",
+        reasoning_effort="off",
+    )
+    assert completions.last_kwargs["extra_body"] == {
+        "usage": {"include": True},
+        "reasoning": {"effort": "none"},
+    }
+
+    assert normalize_reasoning_effort("default") is None
+    assert normalize_reasoning_effort("none") == "off"
+    assert build_reasoning_extra_body("default") is None
+    assert build_reasoning_extra_body("low") == {"effort": "low"}

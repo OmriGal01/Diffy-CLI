@@ -50,7 +50,13 @@ from diffy.config import (
 )
 from diffy.context import CompactionResult, ContextManager
 from diffy.diff_edit import DiffEditResult, apply_diff_request
-from diffy.llm import ModelResponse, OpenRouterClient, ToolCall
+from diffy.llm import (
+    VALID_REASONING_EFFORTS,
+    ModelResponse,
+    OpenRouterClient,
+    ToolCall,
+    normalize_reasoning_effort,
+)
 from diffy.models import ModelCatalog, classify_model_api_error
 from diffy.patching import render_diff_preview
 from diffy.semantic_index import (
@@ -85,9 +91,12 @@ def _format_metrics(
     elapsed_seconds: float,
     cost_usd: float | None,
     attempts: int | None = None,
+    reasoning_tokens: int | None = None,
 ) -> str:
     """Format model usage and timing stats, marking missing values as unavailable."""
     tokens_str = str(output_tokens) if output_tokens is not None else "unavailable"
+    if reasoning_tokens is not None and output_tokens is not None:
+        tokens_str = f"{tokens_str} (reasoning={reasoning_tokens})"
     cost_str = f"${cost_usd:.6f}" if cost_usd is not None else "unavailable"
     base = (
         f"model={model} | "
@@ -106,6 +115,7 @@ def _format_response_metrics(response: ModelResponse) -> str:
         output_tokens=response.completion_tokens,
         elapsed_seconds=response.elapsed_seconds,
         cost_usd=response.cost_usd,
+        reasoning_tokens=response.reasoning_tokens,
     )
 
 
@@ -125,6 +135,7 @@ def _format_agent_metrics(result: AgentRunResult) -> str:
         output_tokens=result.total_output_tokens,
         elapsed_seconds=result.total_elapsed_seconds,
         cost_usd=result.total_cost_usd,
+        reasoning_tokens=result.total_reasoning_tokens,
     )
     verified_part = ""
     if result.edited_files:
@@ -177,6 +188,7 @@ class ChatSession:
         max_model_calls: int = DEFAULT_MAX_MODEL_CALLS,
         auto_approve: bool = False,
         protect_tests: bool = False,
+        reasoning_effort: str | None = None,
         console: Console | None = None,
         input_fn: Callable[[str], str] = input,
         registry: CommandRegistry | None = None,
@@ -195,6 +207,7 @@ class ChatSession:
         self.max_model_calls = max_model_calls
         self.auto_approve = auto_approve
         self.protect_tests = protect_tests
+        self.reasoning_effort = normalize_reasoning_effort(reasoning_effort)
         self.console = console or Console()
         self._input_fn = input_fn
         self.registry = registry or build_default_command_registry()
@@ -223,6 +236,7 @@ class ChatSession:
     def print_banner(self) -> None:
         """Display the Diffy header with workspace, model, sandbox, and tracing info."""
         auto_state = "on" if self.auto_approve else "off"
+        effort_state = self.reasoning_effort or "default"
         respan_state = "enabled" if self.tracer.enabled else "disabled"
         sandbox_line = ""
         if self.test_runner is not None:
@@ -242,7 +256,7 @@ class ChatSession:
             f"[dim]Workspace:[/dim]    {self.workspace.root}\n"
             f"[dim]Model:[/dim]        {self.model}\n"
             f"[dim]Mode:[/dim]         {self.mode} "
-            f"(limit={self.max_model_calls}, auto-approve={auto_state})\n"
+            f"(limit={self.max_model_calls}, auto-approve={auto_state}, effort={effort_state})\n"
             f"[dim]Respan trace:[/dim] {respan_state}"
             f"{sandbox_line}"
             f"{embeddings_line}\n"
@@ -282,6 +296,27 @@ class ChatSession:
 
         self.model = candidate.strip()
         self.console.print(f"[green]Switched model to:[/green] {self.model}")
+        return True
+
+    def set_reasoning_effort(self, raw_effort: str) -> bool:
+        """Update session reasoning effort, warning if the active model lacks reasoning support."""
+        try:
+            normalized = normalize_reasoning_effort(raw_effort)
+        except ValueError as exc:
+            self.console.print(f"[red]{escape(str(exc))}[/red]")
+            return False
+
+        self.reasoning_effort = normalized
+        label = normalized or "default"
+        self.console.print(f"[green]Reasoning effort set to:[/green] {label}")
+
+        if normalized is not None and self.model_catalog is not None:
+            info = self.model_catalog.get(self.model)
+            if info is not None and not info.supports_reasoning:
+                self.console.print(
+                    f"[yellow]Note:[/yellow] {escape(self.model)} does not advertise "
+                    "'reasoning' support on OpenRouter; the provider may ignore this setting."
+                )
         return True
 
     def _ensure_docker_ready_before_work(self) -> None:
@@ -413,6 +448,7 @@ class ChatSession:
                 workspace=self.workspace,
                 test_runner=self.test_runner,
                 tool_state=self.tool_state,
+                reasoning_effort=self.reasoning_effort,
                 on_tool_call=self._report_tool_call,
                 on_test_result=self._display_test_result,
                 on_compact=self._report_auto_compaction,
@@ -583,6 +619,11 @@ def cli(
         "--auto-approve",
         help="Apply validated diffs automatically without prompting [y/N].",
     ),
+    effort: str = typer.Option(
+        "default",
+        "--effort",
+        help="Model reasoning effort: default, off, low, medium, or high.",
+    ),
     test_timeout: float | None = typer.Option(
         None,
         "--test-timeout",
@@ -617,6 +658,12 @@ def cli(
             f"[red]Error:[/red] Invalid mode '{mode}'. Choose from: {', '.join(VALID_MODES)}."
         )
         raise typer.Exit(code=1)
+
+    try:
+        normalized_effort = normalize_reasoning_effort(effort)
+    except ValueError as exc:
+        console.print(f"[red]Error:[/red] {escape(str(exc))}")
+        raise typer.Exit(code=1) from exc
 
     try:
         settings = load_settings()
@@ -667,6 +714,7 @@ def cli(
         mode=mode,
         max_model_calls=max_calls,
         auto_approve=auto_approve,
+        reasoning_effort=normalized_effort,
         console=console,
         context=context_manager,
         tracer=tracer,
